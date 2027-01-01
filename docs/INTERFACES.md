@@ -221,7 +221,8 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
 | `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
 | `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
-| `POST /steps/{id}/corrections`, `DELETE /corrections/{id}` | officer | The correction |
+| `POST /steps/{id}/corrections` | officer | The correction. Fields: `right_answer` (`FREEZE` or `NO_FREEZE`, not what the AI decided) and `reason`. `409 ALREADY_CORRECTED` if the bank has an active one |
+| `DELETE /corrections/{id}` | officer | `204`. Later decisions don't use it any more |
 | `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit |
 
 Errors look like the city's: `{"error": "CODE", "message": "..."}`.

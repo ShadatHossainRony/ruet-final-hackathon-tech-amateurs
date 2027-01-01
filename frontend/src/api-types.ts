@@ -299,6 +299,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/steps/{step_id}/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Correct Decision */
+        post: operations["correct_decision_api_steps__step_id__corrections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corrections/{correction_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Correction
+         * @description Later decisions don't use it any more. Where it was used already stays on record.
+         */
+        delete: operations["remove_correction_api_corrections__correction_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/money": {
         parameters: {
             query?: never;
@@ -400,7 +437,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Document */
+        /**
+         * Get Document
+         * @description With a run, it also says when the document was withdrawn in that run.
+         */
         get: operations["get_document_api_documents__document_id__get"];
         put?: never;
         post?: never;
@@ -668,6 +708,43 @@ export interface components {
             /** Closed At */
             closed_at: string | null;
         };
+        /** CorrectionForm */
+        CorrectionForm: {
+            /**
+             * Right Answer
+             * @enum {string}
+             */
+            right_answer: "FREEZE" | "NO_FREEZE";
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * CorrectionRow
+         * @description Only the officer's own bank and the admin get this.
+         */
+        CorrectionRow: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Bank Id */
+            bank_id: string;
+            /** Officer */
+            officer: string;
+            /**
+             * Right Answer
+             * @enum {string}
+             */
+            right_answer: "FREEZE" | "NO_FREEZE";
+            /** Reason */
+            reason: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** CostOfCase */
         CostOfCase: {
             /**
@@ -844,7 +921,10 @@ export interface components {
              */
             at: string;
         };
-        /** FileName */
+        /**
+         * FileName
+         * @description Without the PDF we only know that the customer sent the file.
+         */
         FileName: {
             /**
              * Id
@@ -855,6 +935,8 @@ export interface components {
             file_id: string;
             /** Name */
             name: string;
+            /** Has Pdf */
+            has_pdf: boolean;
         };
         /** FreezeRow */
         FreezeRow: {
@@ -1112,7 +1194,20 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** Step */
+        /** SourceCase */
+        SourceCase: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** City Case Id */
+            city_case_id: string | null;
+        };
+        /**
+         * Step
+         * @description `decision` is what an officer can correct.
+         */
         Step: {
             /** Id */
             id: number;
@@ -1137,6 +1232,12 @@ export interface components {
             /** Evidence Ids */
             evidence_ids: string[];
             action: components["schemas"]["StepAction"] | null;
+            /** Decision */
+            decision: ("FREEZE" | "NO_FREEZE") | null;
+            /** Corrections */
+            corrections: components["schemas"]["CorrectionRow"][];
+            /** Uses */
+            uses: components["schemas"]["UsedCorrection"][];
             /**
              * City At
              * Format: date-time
@@ -1145,16 +1246,39 @@ export interface components {
             /** Finished At */
             finished_at: string | null;
         };
-        /** StepAction */
+        /**
+         * StepAction
+         * @description What was asked. A later step with the same id brings the result.
+         */
         StepAction: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Type */
             type: string;
+            /** Bank Id */
+            bank_id: string | null;
             /** Status */
             status: string;
             /** Ready At */
             ready_at: string | null;
             /** Reason */
             reason: string | null;
+        };
+        /**
+         * UsedCorrection
+         * @description What a correction changed here. Other banks don't see the officer's reason.
+         */
+        UsedCorrection: {
+            /** Bank Id */
+            bank_id: string;
+            /** Effect */
+            effect: string;
+            /** Reason */
+            reason: string | null;
+            source: components["schemas"]["SourceCase"] | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1645,6 +1769,70 @@ export interface operations {
             };
         };
     };
+    correct_decision_api_steps__step_id__corrections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                step_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionForm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_correction_api_corrections__correction_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                correction_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_money_map_api_cases__case_id__money_get: {
         parameters: {
             query?: never;
@@ -1805,7 +1993,9 @@ export interface operations {
     };
     get_document_api_documents__document_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                run?: string | null;
+            };
             header?: never;
             path: {
                 document_id: string;
