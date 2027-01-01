@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { components } from "./api-types";
 
 type Schemas = components["schemas"];
@@ -7,8 +7,11 @@ export type Run = Schemas["RunRow"];
 export type CaseSummary = Schemas["CaseSummary"];
 export type CaseDetail = Schemas["CaseDetail"];
 export type Step = Schemas["Step"];
-export type Freeze = Schemas["FreezeRow"];
+export type Freeze = Schemas["ListedFreeze"];
 export type MoneyMap = Schemas["MoneyMap"];
+export type Place = Schemas["Place"];
+export type Move = Schemas["Move"];
+export type Correction = Schemas["CorrectionRow"];
 export type AnsweredMessage = Schemas["AnsweredMessage"];
 export type DocumentRow = Schemas["DocumentRow"];
 export type DocumentText = Schemas["DocumentText"];
@@ -16,6 +19,8 @@ export type BankStatus = Schemas["BankStatus"];
 export type Notice = Schemas["NoticeRow"];
 export type Overview = Schemas["Overview"];
 export type Failure = Schemas["Failure"];
+export type Activity = Schemas["Activity"];
+export type Health = Schemas["Health"];
 export type CostReport = Schemas["Costs"];
 
 export class ApiError extends Error {
@@ -57,11 +62,15 @@ export function withParams(path: string, params: Record<string, string | undefin
 
 export const REFRESH_MS = 3000;
 
-/** Reads a path, and reads it again every few seconds if `live`. */
-export function useApi<T>(path: string, live = false) {
+/**
+ * Reads a path, and reads it again every few seconds if `live`. With `keepOld`, the data of
+ * the last path stays until the new one is here, for example after a change of the filter.
+ */
+export function useApi<T>(path: string, live = false, keepOld = false) {
   return useQuery<T>({
     queryKey: [path],
     queryFn: () => api<T>(path),
     refetchInterval: live ? REFRESH_MS : false,
+    placeholderData: keepOld ? keepPreviousData : undefined,
   });
 }

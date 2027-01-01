@@ -16,6 +16,7 @@ from app.db.models import Action, CaseStep, Evidence, File, InboxEvent, Message
 from app.db.session import new_session
 from app.engine.context import RunContext
 from app.engine.understanding import Understanding, understand, understand_statement
+from app.engine.words import in_words
 from app.extraction.pdf import extract_pdf
 from app.records.codes import says_code
 from app.records.steps import add_step
@@ -236,7 +237,7 @@ async def _add_answer_step(row: Evidence, claims: Understanding | None) -> None:
             "ANSWER",
             f"The caller sent the file {row.evidence_id}"
             if is_file
-            else f"The caller answered: {row.info}",
+            else f"The caller told us {in_words(row.info)}",
             city_at=row.city_at,
             uncertainty=unread or (claims.unsure_about if claims else None),
             bank_id=row.bank_id,

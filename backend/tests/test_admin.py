@@ -43,7 +43,11 @@ def test_the_total_is_the_sum_of_its_parts(admin: Person, sample, sql) -> None:
         of_cases = sum(Decimal(row["cost_usd"]) for row in costs["by_case"])
         total = Decimal(costs["total_usd"])
         assert (total, costs["calls"]) == in_database
-        assert total == of_cases + Decimal(costs["without_case_usd"])
+        rest = Decimal(costs["without_case_usd"]) + Decimal(costs["shared_usd"])
+        assert total == of_cases + rest
+        # One call for a question, and the others for no message at all.
+        assert costs["calls_without_case"] == 1
+        assert costs["calls_shared"] == (1 if "run=" in path else 2)
         assert total == sum(Decimal(row["cost_usd"]) for row in costs["by_purpose"])
         assert (
             costs["calls_of_unknown_cost"]

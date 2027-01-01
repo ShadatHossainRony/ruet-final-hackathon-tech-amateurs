@@ -3,13 +3,13 @@ import { type DocumentRow, useApi, withParams } from "../api";
 import { DocumentDrawer } from "../DocumentDrawer";
 import { Loaded, PageTitle } from "../parts";
 import { useRun } from "../session";
-import { BANKS, date } from "../words";
+import { bankName, date } from "../words";
 
 export function Documents() {
   const { run, live } = useRun();
   const [words, setWords] = useState("");
   const [open, setOpen] = useState<string | null>(null);
-  const documents = useApi<DocumentRow[]>(withParams("/documents", { run: run?.id, q: words.trim() }), live);
+  const documents = useApi<DocumentRow[]>(withParams("/documents", { run: run?.id, q: words.trim() }), live, true);
   return (
     <>
       <PageTitle title="Bank documents">
@@ -25,7 +25,7 @@ export function Documents() {
                 <button onClick={() => setOpen(item.id)}>
                   <b>{item.title}</b>
                   <span className="soft">
-                    {BANKS[item.issuer] ?? item.issuer}, {item.document_id}, valid from {date(item.effective)}
+                    {bankName(item.issuer)}, {item.document_id}, valid from {date(item.effective)}
                     {item.replaces && `, replaces ${item.replaces}`}
                   </span>
                   {item.withdrawn_at && <span className="badge bad">Withdrawn in this run</span>}

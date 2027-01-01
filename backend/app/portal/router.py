@@ -12,6 +12,7 @@ from app.portal import (
     auth,
     case_detail,
     case_list,
+    corrections,
     costs,
     documents,
     freezes,
@@ -27,7 +28,17 @@ for part in (admin, activity, costs):
     for_admins.include_router(part.router)
 
 for_approved = APIRouter(dependencies=[Depends(with_access)])
-for part in (runs, case_list, case_detail, money, freezes, messages, documents, notices):
+for part in (
+    runs,
+    case_list,
+    case_detail,
+    corrections,
+    money,
+    freezes,
+    messages,
+    documents,
+    notices,
+):
     for_approved.include_router(part.router)
 
 router = APIRouter(dependencies=[Depends(same_site_only)])

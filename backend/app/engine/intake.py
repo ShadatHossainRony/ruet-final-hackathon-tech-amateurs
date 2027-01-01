@@ -12,7 +12,7 @@ from app.db.models import Case, CaseBank, CaseTransfer, Evidence, Message
 from app.db.session import new_session
 from app.engine import words
 from app.engine.context import RunContext
-from app.engine.questions import about_own_accounts, about_the_bank
+from app.engine.questions import answer_question
 from app.engine.transfers import REPORTED, Found, find_transfer
 from app.engine.understanding import Understanding, understand
 from app.engine.words import Say, taka
@@ -55,31 +55,28 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
     elif claims.intent == "FREEZE_COMPLAINT":
         await _open_complaint(run, message, claims)
     else:
-        say, sources = await _what_to_say(run, message, claims)
-        await _reply(run, message, claims, say, sources)
+        say = _what_to_say(message, claims)
+        answer = None
+        if claims.intent == "QUESTION" and say is words.RECEIVED:
+            answer = await answer_question(run, message, claims)
+        text = answer.text if answer else say.fixed(claims.language)
+        await _reply(run, message, claims, text, answer.sources if answer else [])
 
 
-async def _what_to_say(
-    run: RunContext, message: Message, claims: Understanding
-) -> tuple[Say, list[str]]:
+def _what_to_say(message: Message, claims: Understanding) -> Say:
     others = set(claims.account_ids) - set(message.customer_accounts)
     if claims.about == "COURT_ORDER":
-        return words.COURT, []
+        return words.COURT
     if claims.about == "GOODS_DISPUTE":
-        return words.DISPUTE, []
+        return words.DISPUTE
     if claims.about == "SOMEONE_ELSES_ACCOUNT" or others:
-        return words.ONLY_THE_OWNER, []
-    if claims.intent == "QUESTION" and claims.about == "OWN_ACCOUNT":
-        return await about_own_accounts(run, message), message.customer_accounts
-    if claims.intent == "QUESTION":
-        return await about_the_bank(run, message)
-    return words.RECEIVED, []
+        return words.ONLY_THE_OWNER
+    return words.RECEIVED
 
 
 async def _reply(
-    run: RunContext, message: Message, claims: Understanding, say: Say, sources: list[str] = ()
+    run: RunContext, message: Message, claims: Understanding, text: str, sources: list[str]
 ) -> None:
-    text = await words.write(say, claims.language, run_id=run.run_id, message_id=message.id)
     await run.city.reply(message.message_id, text)
     async with new_session.begin() as db:
         await db.execute(
@@ -89,7 +86,7 @@ async def _reply(
                 intent=claims.intent,
                 language=claims.language,
                 reply=text,
-                reply_sources=list(sources),
+                reply_sources=sources,
                 replied_at=func.now(),
             )
         )

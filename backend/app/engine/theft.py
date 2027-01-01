@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -17,13 +18,14 @@ from app.db.models import (
     CaseLink,
     CaseStep,
     CaseTransfer,
+    Correction,
     Evidence,
     Freeze,
 )
 from app.db.session import new_session
 from app.documents.freeze_check import FreezePlan, Plan, plan_confirmation, plan_freeze
 from app.documents.freeze_rules import rules_of
-from app.engine.actions import OPEN, actions_of, start
+from app.engine.actions import OPEN, actions_of, ask, start
 from app.engine.answers import (
     check_police_reports,
     everything_said,
@@ -40,13 +42,14 @@ from app.engine.judgement import (
     features,
     honest_signs,
     judge,
+    sign_of_correction,
     signs_of_account,
     signs_of_claim,
 )
-from app.engine.questions import ask
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
 from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
 from app.engine.words import taka
+from app.records.corrections import find_corrections, save_correction_use
 from app.records.steps import add_step
 
 FREEZE_ACTIONS = ("REQUEST_FREEZE", "CONFIRM_FREEZE", "ESCALATE")
@@ -291,10 +294,23 @@ async def _decide(
         *signs_of_claim(claim, await _earlier_payments(run, reported)),
         *signs_of_account(first, now),
     ]
-    judgement = judge(signs, has_statement=claim.has_statement or await _no_answer(case))
+    has_statement = claim.has_statement or await _no_answer(case)
+    judgement = judge(signs, has_statement)
+    alike = features(judgement, claim.story, first.account, now)
+    correction = await _find_correction(case.id, alike)
+    if correction:
+        signs.append(sign_of_correction(correction.bank_id, correction.right_answer))
+        judgement = judge(signs, has_statement)
     left = sum(place.remaining for place in trail.places)
-    await _save_decision(run, case, judgement, claim, first, left)
+    await _save_decision(run, case, judgement, claim, first, left, correction)
     return judgement
+
+
+async def _find_correction(case_id: uuid.UUID, alike: dict[str, Any]) -> Correction | None:
+    """What an officer of a bank in this case said about a similar decision."""
+    async with new_session() as db:
+        banks = list(await db.scalars(select(CaseBank.bank_id).where(CaseBank.case_id == case_id)))
+        return next(iter(await find_corrections(db, banks, alike)), None)
 
 
 async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
@@ -346,7 +362,13 @@ async def _earlier_payments(run: RunContext, reported: Transfer) -> int | None:
 
 
 async def _save_decision(
-    run: RunContext, case: Case, judgement: Judgement, claim: Claim, first: Place, left: int
+    run: RunContext,
+    case: Case,
+    judgement: Judgement,
+    claim: Claim,
+    first: Place,
+    left: int,
+    correction: Correction | None,
 ) -> None:
     account_id = first.account.account_id
     title = {
@@ -370,7 +392,7 @@ async def _save_decision(
             doubts.append("The signs point both ways.")
         if first.account.view == "LIMITED":
             doubts.append("This bank doesn't show the owner, the phone or the balance.")
-        await add_step(
+        step_id = await add_step(
             db,
             case.id,
             "DECISION",
@@ -382,6 +404,10 @@ async def _save_decision(
             detail={"decision": judgement.decision, "points": judgement.points},
             evidence_ids=[*first.arrivals, account_id],
         )
+        if correction:
+            points = sign_of_correction(correction.bank_id, correction.right_answer).points
+            effect = f"It changed the total by {points:+} points. We decided: {title}."
+            await save_correction_use(db, correction.id, step_id, effect)
         await db.execute(
             update(Case).where(Case.id == case.id).values(confidence=judgement.confidence)
         )
@@ -468,29 +494,37 @@ def _gives_up(held: Held) -> bool:
     return len(held.refusals) >= MOST_TRIES or bool(FINAL_REFUSALS & set(held.refusals))
 
 
+async def _ask_for_approval(
+    run: RunContext, case: Case, account_id: str, bank_id: str, amount: int, plan: Plan
+) -> str | None:
+    """Asks once. Returns what became of an earlier question, or None if this was the first."""
+    asked = [
+        action
+        for action in await actions_of(case.id, "ESCALATE")
+        if action.request["account_id"] == account_id
+    ]
+    if asked:
+        return asked[-1].status
+    await start(
+        run,
+        case,
+        "ESCALATE",
+        {"account_id": account_id, "amount": amount, "evidence": plan.evidence},
+        f"We ask for approval to freeze {taka(amount)} on {account_id}",
+        bank_id=bank_id,
+        reason=f"{plan.basis} wants an approval for this amount.",
+        document_ids=[plan.basis],
+    )
+    return None
+
+
 async def _get_approval(
     run: RunContext, case: Case, account: Account, amount: int, plans: list[FreezePlan]
 ) -> FreezePlan | None:
     """Asks for it once. After a refusal, we freeze what the bank allows without it."""
     plan = next(plan for plan in plans if plan.missing == ["APPROVAL"])
-    asked = [
-        action
-        for action in await actions_of(case.id, "ESCALATE")
-        if action.request["account_id"] == account.account_id
-    ]
-    if not asked:
-        await start(
-            run,
-            case,
-            "ESCALATE",
-            {"account_id": account.account_id, "amount": amount, "evidence": plan.evidence},
-            f"We ask for approval to freeze {taka(amount)} on {account.account_id}",
-            bank_id=account.bank,
-            reason=f"{plan.basis} wants an approval for this amount.",
-            document_ids=[plan.basis],
-        )
-        return None
-    if asked[-1].status != "FAILED":
+    status = await _ask_for_approval(run, case, account.account_id, account.bank, amount, plan)
+    if status != "FAILED":
         return None
     now = run.clock.now()
     rules = await rules_of(run.run_id, account.bank, now)
@@ -545,6 +579,15 @@ async def keep_freezes(run: RunContext, case: Case) -> None:
         await _make_it_last(run, case, freeze)
 
 
+async def confirm_again(run: RunContext, case: Case) -> None:
+    """For a closed case. The bank accepts actions while one of its freezes is under review."""
+    await read_answers(run, case.id)
+    reported = await reported_transfer(run, case.id)
+    if reported:
+        await check_police_reports(case.id, reported)
+    await keep_freezes(run, case)
+
+
 async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
     now = run.clock.now()
     tries = [
@@ -573,6 +616,11 @@ async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
         )
         return
     await _ask_for_evidence(run, case, plans if plan is None else [])
+    needs_approval = next((plan for plan in plans if plan.missing == ["APPROVAL"]), None)
+    if plan is None and needs_approval:
+        await _ask_for_approval(
+            run, case, freeze.account_id, freeze.bank_id, freeze.amount, needs_approval
+        )
     if freeze.expires_at and freeze.expires_at - now <= RENEW_BEFORE_THE_END:
         await _renew(run, case, freeze)
 

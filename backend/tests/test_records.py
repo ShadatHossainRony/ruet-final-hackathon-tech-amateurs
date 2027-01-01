@@ -63,7 +63,7 @@ def test_no_route_tells_a_bank_about_other_customers(client, officer, sql, bank:
     for name, body, owner in sql("select customer_name, body, bank_id from messages"):
         if owner != bank:
             secrets += [name, body]
-    for body, owner in sql("select body, bank_id from evidence"):
+    for body, owner in sql("select body, bank_id from evidence where body is not null"):
         if owner != bank:
             secrets.append(body)
     if bank != "NEON":
@@ -94,7 +94,10 @@ def test_the_callers_bank_can_explain_the_case(officer, sql) -> None:
     message = case["messages"][0]
     assert message["customer_name"] == "Farhana Akter"
     assert "•••44 theke phone" in message["text"]
-    assert message["files"][0]["name"] == "receipt.pdf"
+    assert [(file["name"], file["has_pdf"]) for file in message["files"]] == [
+        ("receipt.pdf", True),
+        ("police_report.pdf", False),
+    ]
     assert case["summary"].startswith("60,000 Tk went from BC-5101 to NB-••04")
     checked = next(step for step in case["steps"] if step["title"] == "Checked NB-••04")
     assert checked["detail"] is None
@@ -114,6 +117,26 @@ def test_the_holding_bank_can_judge_the_freeze(officer, sql) -> None:
     assert checked["detail"]["owner"] == "Jamal Uddin"
     assert checked["detail"]["phone"] == "•••55"
     assert [freeze["account_id"] for freeze in case["freezes"]] == ["NB-7204", "DW-••15"]
+
+
+def test_facts_are_for_every_bank_and_words_only_for_the_callers(officer, sql) -> None:
+    path = f"/cases/{case_id(sql, 'K-1')}"
+    bcb = {item["evidence_id"]: item for item in get(officer("BCB"), path)["evidence"]}
+    neon = {item["evidence_id"]: item for item in get(officer("NEON"), path)["evidence"]}
+    transfer = "At 23:00, 60,000 Tk from BC-5101 went to NB-••04."
+    assert (bcb["TX-5550001"]["text"], bcb["TX-5550001"]["hidden"]) == (transfer, False)
+    assert neon["TX-5550001"]["text"] == "At 23:00, 60,000 Tk from BC-••01 went to NB-7204."
+    assert neon["NB-7204"]["text"] == "We looked up the account NB-7204."
+    assert neon["AP-1"]["text"] == "The duty manager approved a freeze on DW-••15."
+    assert "OTP" in bcb["ST-1"]["text"]
+    assert (neon["ST-1"]["text"], neon["ST-1"]["hidden"]) == (None, True)
+
+
+def test_a_waiting_step_says_when_the_answer_comes(officer, sql) -> None:
+    steps = get(officer("BCB"), f"/cases/{case_id(sql, 'K-1')}")["steps"]
+    action = next(step for step in steps if step["status"] == "WAITING")["action"]
+    assert (action["type"], action["bank_id"]) == ("ASK_CALLER", "BCB")
+    assert action["ready_at"].startswith("2027-01-01T")
 
 
 def test_names_in_shared_text_are_replaced(officer, sql) -> None:
@@ -178,9 +201,14 @@ def test_money_map(officer, sql) -> None:
     assert (money["stolen"], money["frozen"], money["cashed_out"]) == (60_000, 40_000, 20_000)
 
 
-def test_freezes_belong_to_the_bank_of_the_account(officer) -> None:
-    assert [freeze["freeze_id"] for freeze in get(officer("NEON"), "/freezes")] == ["FZ-1"]
-    assert get(officer("BCB"), "/freezes") == []
+def test_freezes_are_seen_by_the_banks_of_the_case(officer) -> None:
+    def seen_by(bank: str) -> dict[str, str]:
+        return {freeze["freeze_id"]: freeze["whose"] for freeze in get(officer(bank), "/freezes")}
+
+    assert seen_by("NEON")["FZ-1"] == "OUR_ACCOUNT"
+    # Its customer's money is frozen elsewhere, so it sees that, with hidden account numbers.
+    assert set(seen_by("BCB").values()) == {"OUR_CUSTOMERS_MONEY"}
+    assert seen_by("SKY") == {"FZ-9": "OUR_ACCOUNT"}  # from another case
 
 
 def test_answered_questions_show_their_source(officer) -> None:
@@ -211,6 +239,10 @@ def test_documents_change_only_in_their_run(officer, sql) -> None:
     library = {d["document_id"]: d for d in get(neon, "/documents?issuer=NEON")}
     assert "SAMPLE-NEW" not in library
     assert library["SAMPLE-NEON-FREEZE"]["withdrawn_at"] is None
+
+    old = library["SAMPLE-NEON-FREEZE"]["id"]
+    assert get(neon, f"/documents/{old}?run={run}")["withdrawn_at"]
+    assert get(neon, f"/documents/{old}")["withdrawn_at"] is None
 
     found = get(neon, "/documents?q=স্থগিত")
     assert [d["document_id"] for d in found] == ["SAMPLE-DOEL-FREEZE"]

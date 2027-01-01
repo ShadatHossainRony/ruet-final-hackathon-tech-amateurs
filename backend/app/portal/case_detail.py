@@ -2,27 +2,48 @@
 
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import aliased
 
-from app.db.models import Action, Case, CaseLink, CaseStep, Evidence, File, Freeze, Message
+from app.db.models import (
+    Action,
+    Case,
+    CaseLink,
+    CaseStep,
+    CaseTransfer,
+    Correction,
+    CorrectionUse,
+    Evidence,
+    File,
+    Freeze,
+    Message,
+    User,
+)
 from app.errors import not_found
 from app.portal.access import Database, Viewer, WithAccess
 from app.portal.case_list import CaseSummary, find_cases, masks_for, may_see
+from app.portal.corrections import Answer, CorrectionRow, describe_correction
 from app.portal.documents import DocumentName, names_of_documents
 from app.portal.freezes import FreezeRow, describe_freeze
 
 router = APIRouter()
 
+CITY_ZONE = timezone(timedelta(hours=6))  # Bangladesh, without summer time
+FACTS = ("TRANSFER", "ACCOUNT", "APPROVAL")  # records of the banks, not words of the caller
+
 
 class FileName(BaseModel):
+    """Without the PDF we only know that the customer sent the file."""
+
     id: uuid.UUID
     file_id: str
     name: str
+    has_pdf: bool
 
 
 class CaseMessage(BaseModel):
@@ -40,13 +61,33 @@ class CaseMessage(BaseModel):
 
 
 class StepAction(BaseModel):
+    """What was asked. A later step with the same id brings the result."""
+
+    id: uuid.UUID
     type: str
+    bank_id: str | None
     status: str
     ready_at: datetime | None
     reason: str | None
 
 
+class SourceCase(BaseModel):
+    id: uuid.UUID
+    city_case_id: str | None
+
+
+class UsedCorrection(BaseModel):
+    """What a correction changed here. Other banks don't see the officer's reason."""
+
+    bank_id: str
+    effect: str
+    reason: str | None
+    source: SourceCase | None
+
+
 class Step(BaseModel):
+    """`decision` is what an officer can correct."""
+
     id: int
     kind: str
     status: str
@@ -58,6 +99,9 @@ class Step(BaseModel):
     documents: list[DocumentName]
     evidence_ids: list[str]
     action: StepAction | None
+    decision: Answer | None
+    corrections: list[CorrectionRow]
+    uses: list[UsedCorrection]
     city_at: datetime
     finished_at: datetime | None
 
@@ -109,7 +153,7 @@ async def get_case(case_id: uuid.UUID, viewer: WithAccess, db: Database) -> Case
         report_to_bank=case.report_to_bank if for_callers_bank else None,
         messages=await _messages(db, viewer, case),
         steps=await _steps(db, viewer, case),
-        evidence=await _evidence(db, viewer, case_id),
+        evidence=await _evidence(db, viewer, case),
         freezes=[describe_freeze(freeze, summary.run) for freeze in freezes],
         links=links,
         links_at_other_banks=links_elsewhere,
@@ -129,12 +173,12 @@ async def _messages(db: Database, viewer: Viewer, case: Case) -> list[CaseMessag
         )
     ).all()
     files = defaultdict(list)
-    for file_id, name, id_, message_id in await db.execute(
-        select(File.file_id, File.name, File.id, File.message_id)
+    for file_id, name, id_, message_id, has_pdf in await db.execute(
+        select(File.file_id, File.name, File.id, File.message_id, File.pdf.is_not(None))
         .where(File.run_id == case.run_id, File.message_id.in_([m.message_id for m in messages]))
         .order_by(File.file_id)
     ):
-        files[message_id].append(FileName(id=id_, file_id=file_id, name=name))
+        files[message_id].append(FileName(id=id_, file_id=file_id, name=name, has_pdf=has_pdf))
 
     def describe(message: Message) -> CaseMessage:
         basics = {
@@ -169,6 +213,8 @@ async def _steps(db: Database, viewer: Viewer, case: Case) -> list[Step]:
     documents = await names_of_documents(
         db, case.run_id, {id_ for step, _ in rows for id_ in step.document_ids}
     )
+    corrections = await _corrections(db, viewer, case.id)
+    uses = await _used_corrections(db, viewer, case.id)
     return [
         Step(
             id=step.id,
@@ -182,13 +228,18 @@ async def _steps(db: Database, viewer: Viewer, case: Case) -> list[Step]:
             documents=[documents[id_] for id_ in step.document_ids],
             evidence_ids=step.evidence_ids,
             action=StepAction(
+                id=action.id,
                 type=action.type,
+                bank_id=action.bank_id,
                 status=action.status,
                 ready_at=action.ready_at,
                 reason=action.reason,
             )
             if action
             else None,
+            decision=(step.features or {}).get("decision") if step.kind == "DECISION" else None,
+            corrections=corrections[step.id],
+            uses=uses[step.id],
             city_at=step.city_at,
             finished_at=step.finished_at,
         )
@@ -196,22 +247,121 @@ async def _steps(db: Database, viewer: Viewer, case: Case) -> list[Step]:
     ]
 
 
-async def _evidence(db: Database, viewer: Viewer, case_id: uuid.UUID) -> list[EvidenceItem]:
-    rows = await db.scalars(
-        select(Evidence).where(Evidence.case_id == case_id).order_by(Evidence.city_at)
+async def _corrections(
+    db: Database, viewer: Viewer, case_id: uuid.UUID
+) -> dict[int, list[CorrectionRow]]:
+    """What officers of the viewer's bank said about the decisions of this case."""
+    query = (
+        select(Correction, User.name)
+        .join(CaseStep, CaseStep.id == Correction.step_id)
+        .join(User, User.id == Correction.created_by)
+        .where(CaseStep.case_id == case_id, Correction.removed_at.is_(None))
+        .order_by(Correction.created_at)
     )
-    return [
-        EvidenceItem(
+    if viewer.bank_id is not None:
+        query = query.where(Correction.bank_id == viewer.bank_id)
+    corrections = defaultdict(list)
+    for correction, officer in await db.execute(query):
+        corrections[correction.step_id].append(describe_correction(correction, officer))
+    return corrections
+
+
+async def _used_corrections(
+    db: Database, viewer: Viewer, case_id: uuid.UUID
+) -> dict[int, list[UsedCorrection]]:
+    """Corrections of earlier cases that changed a decision here, also if removed since then."""
+    source_step = aliased(CaseStep)
+    rows = await db.execute(
+        select(CorrectionUse, Correction, Case.id, Case.city_case_id, may_see(viewer))
+        .join(CaseStep, CaseStep.id == CorrectionUse.step_id)
+        .join(Correction, Correction.id == CorrectionUse.correction_id)
+        .join(source_step, source_step.id == Correction.step_id)
+        .join(Case, Case.id == source_step.case_id)
+        .where(CaseStep.case_id == case_id)
+        .order_by(Correction.created_at)
+    )
+    uses = defaultdict(list)
+    for use, correction, source_id, source_name, sees_source in rows:
+        uses[use.step_id].append(
+            UsedCorrection(
+                bank_id=correction.bank_id,
+                effect=use.effect,
+                reason=correction.reason if _owns(viewer, correction.bank_id) else None,
+                source=SourceCase(id=source_id, city_case_id=source_name) if sees_source else None,
+            )
+        )
+    return uses
+
+
+async def _evidence(db: Database, viewer: Viewer, case: Case) -> list[EvidenceItem]:
+    """Every bank may read the facts. What the caller wrote or sent is only for their own bank."""
+    facts = await _facts_in_words(db, case)
+    rows = await db.scalars(
+        select(Evidence)
+        .where(Evidence.case_id == case.id)
+        .order_by(Evidence.city_at, Evidence.evidence_id)
+    )
+
+    def describe(item: Evidence) -> EvidenceItem:
+        is_fact = item.kind in FACTS
+        hidden = not is_fact and not _owns(viewer, item.bank_id)
+        text = facts.get(item.evidence_id) or (None if is_fact else item.body)
+        return EvidenceItem(
             evidence_id=item.evidence_id,
             kind=item.kind,
             bank_id=item.bank_id,
-            info=item.info,
-            hidden=not _owns(viewer, item.bank_id),
-            text=item.body if _owns(viewer, item.bank_id) else None,
+            # For an approval this is only the account, which the text names.
+            info=None if item.kind == "APPROVAL" else item.info,
+            hidden=hidden,
+            text=None if hidden else text,
             city_at=item.city_at,
         )
-        for item in rows
-    ]
+
+    return [describe(item) for item in rows]
+
+
+async def _facts_in_words(db: Database, case: Case) -> dict[str, str]:
+    """One sentence for each piece of evidence, by its id."""
+    words = {}
+    rows = await db.execute(
+        select(Evidence.evidence_id, Evidence.kind, Evidence.info, File.name)
+        .outerjoin(File, (File.run_id == Evidence.run_id) & (File.file_id == Evidence.evidence_id))
+        .where(Evidence.case_id == case.id)
+    )
+    for evidence_id, kind, info, file_name in rows:
+        if kind == "TRANSFER":
+            words[evidence_id] = "The bank's record of this transfer."
+        elif kind == "ACCOUNT":
+            words[evidence_id] = f"We looked up the account {evidence_id}."
+        elif kind == "APPROVAL":
+            words[evidence_id] = f"The duty manager approved a freeze on {info}."
+        elif kind == "FILE" and file_name:
+            words[evidence_id] = f"The customer sent the file {file_name}."
+
+    for transfer in await db.scalars(select(CaseTransfer).where(CaseTransfer.case_id == case.id)):
+        words[transfer.ref] = _transfer_in_words(transfer)
+    results = await db.scalars(
+        select(Action.result).where(Action.case_id == case.id, Action.result.is_not(None))
+    )
+    for result in results:
+        if result.get("status") == "APPROVED" and result.get("evidence_id") in words:
+            words[result["evidence_id"]] = (
+                f"The duty manager approved a freeze of {result['amount']:,} Tk "
+                f"on {result['account_id']}."
+            )
+    return words
+
+
+def _transfer_in_words(transfer: CaseTransfer) -> str:
+    place = {
+        "CASH": "was taken out as cash",
+        "UNKNOWN": "went to an account that we can't see",
+    }.get(transfer.to_account, f"went to {transfer.to_account}")
+    text = f"At {transfer.city_at.astimezone(CITY_ZONE):%H:%M}, {transfer.amount:,} Tk "
+    text += f"from {transfer.from_account} {place}."
+    if 0 < transfer.stolen < transfer.amount:
+        text += f" {transfer.stolen:,} Tk of it is stolen money."
+    return text
 
 
 async def _links(db: Database, viewer: Viewer, case_id: uuid.UUID) -> tuple[list[LinkedCase], int]:

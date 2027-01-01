@@ -103,7 +103,7 @@ class Model:
 
         self.asked.append(request)
         data = {
-            "triage": self.claims, "decide": self.verdict, "find_answer": {"document_ids": []},
+            "triage": self.claims, "decide": self.verdict,
         }.get(request.purpose, {"reply": self.reply})  # fmt: skip
         ok = data is not None and data != {"reply": None}
         return LLMResult("OK" if ok else "TIMEOUT", data if ok else None, Decimal(0), 1, "fake")

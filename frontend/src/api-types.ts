@@ -211,6 +211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Activity
+         * @description Who is busy, what happened last, and who still waits.
+         */
+        get: operations["get_activity_api_admin_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/failures": {
         parameters: {
             query?: never;
@@ -299,6 +319,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/steps/{step_id}/corrections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Correct Decision */
+        post: operations["correct_decision_api_steps__step_id__corrections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corrections/{correction_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Correction
+         * @description Later decisions don't use it any more. Where it was used already stays on record.
+         */
+        delete: operations["remove_correction_api_corrections__correction_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cases/{case_id}/money": {
         parameters: {
             query?: never;
@@ -325,7 +382,7 @@ export interface paths {
         };
         /**
          * List Freezes
-         * @description Freezes on accounts of this bank. Those at other banks are shown in their case.
+         * @description Freezes on accounts of this bank, and those at other banks in cases it takes part in.
          */
         get: operations["list_freezes_api_freezes_get"];
         put?: never;
@@ -400,7 +457,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Document */
+        /**
+         * Get Document
+         * @description With a run, it also says when the document was withdrawn in that run.
+         */
         get: operations["get_document_api_documents__document_id__get"];
         put?: never;
         post?: never;
@@ -467,6 +527,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Activity */
+        Activity: {
+            /** Banks */
+            banks: components["schemas"]["BankActivity"][];
+            /** Steps */
+            steps: components["schemas"]["LatestStep"][];
+            /** Waiting */
+            waiting: components["schemas"]["WaitingMessage"][];
+        };
         /** AnsweredMessage */
         AnsweredMessage: {
             /**
@@ -500,6 +569,19 @@ export interface components {
             /** Replied At */
             replied_at: string | null;
         };
+        /** BankActivity */
+        BankActivity: {
+            /** Bank Id */
+            bank_id: string;
+            /** Cases */
+            cases: number;
+            /** Open Cases */
+            open_cases: number;
+            /** Frozen */
+            frozen: number;
+            /** Failures */
+            failures: number;
+        };
         /** BankName */
         BankName: {
             /** Id */
@@ -524,6 +606,8 @@ export interface components {
              * @enum {string}
              */
             connection: "CONNECTED" | "JOINING" | "NOT_IN_RUN";
+            /** Cases */
+            cases: number;
             /** Open Cases */
             open_cases: number;
         };
@@ -563,6 +647,8 @@ export interface components {
             our_role: string[];
             /** Attention */
             attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            /** Linked Cases */
+            linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
             /**
@@ -658,6 +744,8 @@ export interface components {
             our_role: string[];
             /** Attention */
             attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            /** Linked Cases */
+            linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
             /**
@@ -667,6 +755,43 @@ export interface components {
             opened_at: string;
             /** Closed At */
             closed_at: string | null;
+        };
+        /** CorrectionForm */
+        CorrectionForm: {
+            /**
+             * Right Answer
+             * @enum {string}
+             */
+            right_answer: "FREEZE" | "NO_FREEZE";
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * CorrectionRow
+         * @description Only the officer's own bank and the admin get this.
+         */
+        CorrectionRow: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Bank Id */
+            bank_id: string;
+            /** Officer */
+            officer: string;
+            /**
+             * Right Answer
+             * @enum {string}
+             */
+            right_answer: "FREEZE" | "NO_FREEZE";
+            /** Reason */
+            reason: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** CostOfCase */
         CostOfCase: {
@@ -703,7 +828,7 @@ export interface components {
         };
         /**
          * Costs
-         * @description The total is always the sum of all cases and of the calls without a case.
+         * @description The total is always the sum of all cases, messages without a case, and shared work.
          */
         Costs: {
             /** Total Usd */
@@ -714,6 +839,10 @@ export interface components {
             without_case_usd: string;
             /** Calls Without Case */
             calls_without_case: number;
+            /** Shared Usd */
+            shared_usd: string;
+            /** Calls Shared */
+            calls_shared: number;
             /** Calls Of Unknown Cost */
             calls_of_unknown_cost: number;
             /** By Purpose */
@@ -834,17 +963,28 @@ export interface components {
             reason: string | null;
             /** Attempts */
             attempts: number;
+            /** Repaired */
+            repaired: boolean;
+            /** Model */
+            model: string | null;
+            /** Bank Id */
+            bank_id: string | null;
             /** Run */
             run: string | null;
             /** Case Id */
             case_id: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
             /**
              * At
              * Format: date-time
              */
             at: string;
         };
-        /** FileName */
+        /**
+         * FileName
+         * @description Without the PDF we only know that the customer sent the file.
+         */
         FileName: {
             /**
              * Id
@@ -855,6 +995,8 @@ export interface components {
             file_id: string;
             /** Name */
             name: string;
+            /** Has Pdf */
+            has_pdf: boolean;
         };
         /** FreezeRow */
         FreezeRow: {
@@ -904,6 +1046,38 @@ export interface components {
             /** Commit */
             commit: string;
         };
+        /** LatestStep */
+        LatestStep: {
+            /** Id */
+            id: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * City At
+             * Format: date-time
+             */
+            city_at: string;
+            /** Run */
+            run: string;
+            /** Bank Id */
+            bank_id: string | null;
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** City Case Id */
+            city_case_id: string | null;
+            /** Kind */
+            kind: string;
+            /** Title */
+            title: string;
+            /** Status */
+            status: string;
+        };
         /** LinkedCase */
         LinkedCase: {
             /**
@@ -917,6 +1091,40 @@ export interface components {
             account_id: string;
             /** Reason */
             reason: string;
+        };
+        /** ListedFreeze */
+        ListedFreeze: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Freeze Id */
+            freeze_id: string;
+            /** Run */
+            run: string;
+            /** Case Id */
+            case_id: string | null;
+            /** Bank Id */
+            bank_id: string;
+            /** Account Id */
+            account_id: string;
+            /** Amount */
+            amount: number;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Basis */
+            basis: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
+            /** Whose */
+            whose: ("OUR_ACCOUNT" | "OUR_CUSTOMERS_MONEY" | "SAME_CASE") | null;
+            /** Minutes Left */
+            minutes_left: number | null;
         };
         /** Me */
         Me: {
@@ -994,6 +1202,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Replaced Another */
+            replaced_another: boolean;
         };
         /** Officer */
         Officer: {
@@ -1112,7 +1322,20 @@ export interface components {
             /** Title */
             title: string;
         };
-        /** Step */
+        /** SourceCase */
+        SourceCase: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** City Case Id */
+            city_case_id: string | null;
+        };
+        /**
+         * Step
+         * @description `decision` is what an officer can correct.
+         */
         Step: {
             /** Id */
             id: number;
@@ -1137,6 +1360,12 @@ export interface components {
             /** Evidence Ids */
             evidence_ids: string[];
             action: components["schemas"]["StepAction"] | null;
+            /** Decision */
+            decision: ("FREEZE" | "NO_FREEZE") | null;
+            /** Corrections */
+            corrections: components["schemas"]["CorrectionRow"][];
+            /** Uses */
+            uses: components["schemas"]["UsedCorrection"][];
             /**
              * City At
              * Format: date-time
@@ -1145,16 +1374,39 @@ export interface components {
             /** Finished At */
             finished_at: string | null;
         };
-        /** StepAction */
+        /**
+         * StepAction
+         * @description What was asked. A later step with the same id brings the result.
+         */
         StepAction: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Type */
             type: string;
+            /** Bank Id */
+            bank_id: string | null;
             /** Status */
             status: string;
             /** Ready At */
             ready_at: string | null;
             /** Reason */
             reason: string | null;
+        };
+        /**
+         * UsedCorrection
+         * @description What a correction changed here. Other banks don't see the officer's reason.
+         */
+        UsedCorrection: {
+            /** Bank Id */
+            bank_id: string;
+            /** Effect */
+            effect: string;
+            /** Reason */
+            reason: string | null;
+            source: components["schemas"]["SourceCase"] | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1168,6 +1420,34 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /**
+         * WaitingMessage
+         * @description The caller has no answer yet. With a case, the answer comes when the case is closed.
+         */
+        WaitingMessage: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Run */
+            run: string;
+            /** Bank Id */
+            bank_id: string;
+            /** Customer Name */
+            customer_name: string;
+            /** Text */
+            text: string;
+            /** Case Id */
+            case_id: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
+            /**
+             * City At
+             * Format: date-time
+             */
+            city_at: string;
         };
     };
     responses: never;
@@ -1499,6 +1779,37 @@ export interface operations {
             };
         };
     };
+    get_activity_api_admin_activity_get: {
+        parameters: {
+            query?: {
+                run?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_failures_api_admin_failures_get: {
         parameters: {
             query?: {
@@ -1645,6 +1956,70 @@ export interface operations {
             };
         };
     };
+    correct_decision_api_steps__step_id__corrections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                step_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionForm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_correction_api_corrections__correction_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                correction_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_money_map_api_cases__case_id__money_get: {
         parameters: {
             query?: never;
@@ -1694,7 +2069,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FreezeRow"][];
+                    "application/json": components["schemas"]["ListedFreeze"][];
                 };
             };
             /** @description Validation Error */
@@ -1805,7 +2180,9 @@ export interface operations {
     };
     get_document_api_documents__document_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                run?: string | null;
+            };
             header?: never;
             path: {
                 document_id: string;

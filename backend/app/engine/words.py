@@ -22,6 +22,19 @@ SCHEMA = {
     "properties": {"reply": {"type": "string", "minLength": 5, "maxLength": 1200}},
 }
 
+# What we can ask a caller for, as an officer reads it.
+ASKED_FOR = {
+    "TRANSACTION_ID": "the id of the transfer",
+    "AMOUNT_AND_TIME": "how much it was, and when",
+    "RECIPIENT": "who got the money",
+    "PAYMENT_PROOF": "a receipt",
+    "ONE_TIME_CODE": "the one-time code",
+    "RECENT_ACTIVITY": "what happened on the account recently",
+    "POLICE_REPORT": "the police report",
+    "HOW_IT_HAPPENED": "how it happened",
+    "SOURCE_OF_MONEY": "where the money came from",
+}
+
 SHORTEST_WAIT = 3  # seconds. With less, the fixed text is safer
 
 _ACCOUNT = re.compile(r"\b(?:BC|DW|NB|OH|SK)-\d+", re.IGNORECASE)
@@ -156,6 +169,11 @@ def numbers_in(text: str) -> set[str]:
     """Of three digits or more, without commas. Bangla digits count too."""
     found = _BIG_NUMBER.findall(text.translate(_LATIN_DIGITS))
     return {number.replace(",", "") for number in found}
+
+
+def in_words(code: str) -> str:
+    """EVIDENCE_MISSING becomes: evidence missing."""
+    return ASKED_FOR.get(code, code.replace("_", " ").lower())
 
 
 def taka(amount: int) -> str:

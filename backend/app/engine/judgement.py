@@ -15,6 +15,7 @@ from app.engine.understanding import TRICKED
 
 ENOUGH = 4
 CERTAIN = 6
+WEIGHT_OF_AN_OFFICER = 3
 TOO_LITTLE = 1
 
 _STORIES = {
@@ -29,7 +30,7 @@ _STORIES = {
 
 @dataclass(frozen=True)
 class Sign:
-    family: str  # STORY, RELATIONSHIP, FLOW, PROFILE, NETWORK or HONEST
+    family: str  # STORY, RELATIONSHIP, FLOW, PROFILE, NETWORK, HONEST or OFFICER
     points: int
     text: str
 
@@ -145,6 +146,12 @@ def honest_signs(place: Place, now: datetime) -> list[Sign]:
     if account.type == "AGENT" and steady:
         return [Sign("HONEST", -2, "it is an agent, where money always goes in and out")]
     return []
+
+
+def sign_of_correction(bank_id: str, right_answer: str) -> Sign:
+    """It changes how sure we are. An honest shop, a bank's rule and missing evidence stay."""
+    points = WEIGHT_OF_AN_OFFICER if right_answer == "FREEZE" else -WEIGHT_OF_AN_OFFICER
+    return Sign("OFFICER", points, f"an officer of {bank_id} corrected us in a similar case")
 
 
 def judge(signs: list[Sign], has_statement: bool) -> Judgement:

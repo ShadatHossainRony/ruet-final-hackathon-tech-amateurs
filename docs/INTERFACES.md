@@ -172,7 +172,8 @@ async def finish_step(session, step_id, status="DONE")    # for a step that was 
 
 ```python
 async def notices_in_use(session, bank_id) -> list[Notice]          # read again for every answer, no cache
-async def find_corrections(session, bank_id, features) -> list[Correction]
+async def find_corrections(session, bank_ids, features) -> list[Correction]  # newest first
+async def save_correction_use(session, correction_id, step_id, effect) -> None
 ```
 
 A notice can only help to answer a question. It is never a `basis`. A correction can change how sure we are, but it can't replace the bank's document or missing evidence.
@@ -206,22 +207,24 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `POST /auth/signup` | anyone | `201`. Fields: `name`, `email`, `password`, `bank_id` |
 | `POST /auth/login`, `POST /auth/logout` | anyone | `200` with the user, `204` |
 | `GET /auth/me` | signed in | User, bank, and `access`: `OPEN` or one of the three codes that close the portal |
-| `GET /admin/banks` | admin | Each bank: portal status, officers, connection in the latest run, open cases |
+| `GET /admin/banks` | admin | Each bank: portal status, officers, connection in the latest run, all and open cases in that run |
 | `POST /admin/banks/{id}/approve`, `/suspend` | admin | The bank |
 | `POST /admin/users/{id}/approve`, `/reject` | admin | The user |
-| `GET /admin/overview?run=` | admin | Runs, cases by status and outcome, frozen money, failures |
-| `GET /admin/failures?run=` | admin | Failed events, actions and model calls |
-| `GET /admin/costs?run=` | admin | Total, per case, per purpose, messages without a case |
+| `GET /admin/overview?run=` | admin | Messages, cases by status and outcome, stolen and frozen money, waiting events, failures that were not repaired |
+| `GET /admin/activity?run=` | admin | `banks`: cases, open cases, frozen money and failures of each bank. `steps`: the latest 30 across all banks. `waiting`: messages without an answer |
+| `GET /admin/failures?run=` | admin | Failed events, actions and model calls, with bank, case and model. `repaired` is true when a later attempt worked |
+| `GET /admin/costs?run=` | admin | Total, per case, per purpose, messages without a case, and work for no single message (`shared`) |
 | `GET /runs` | officer, admin | Runs, newest first |
-| `GET /cases?run=&status=&attention=` | officer, admin | List of cases, urgent and unsure ones first |
+| `GET /cases?run=&status=&attention=` | officer, admin | List of cases, urgent ones first, then unsure ones, then the newest |
 | `GET /cases/{id}` | officer, admin | Case, messages, steps, evidence, freezes, links, cost |
 | `GET /cases/{id}/money` | officer, admin | Places and moves for the map |
-| `GET /freezes?run=&status=` | officer, admin | Freezes at this bank |
+| `GET /freezes?run=&status=` | officer, admin | Freezes at this bank, and those at other banks in its cases. `whose` is `OUR_ACCOUNT`, `OUR_CUSTOMERS_MONEY` or `SAME_CASE`. `minutes_left` counts in city time |
 | `GET /messages?run=` | officer, admin | Messages answered without a case |
 | `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
 | `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
 | `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
-| `POST /steps/{id}/corrections`, `DELETE /corrections/{id}` | officer | The correction |
+| `POST /steps/{id}/corrections` | officer | The correction. Fields: `right_answer` (`FREEZE` or `NO_FREEZE`, not what the AI decided) and `reason`. `409 ALREADY_CORRECTED` if the bank has an active one |
+| `DELETE /corrections/{id}` | officer | `204`. Later decisions don't use it any more |
 | `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit |
 
 Errors look like the city's: `{"error": "CODE", "message": "..."}`.
@@ -243,7 +246,7 @@ Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 {"id": "uuid", "city_case_id": "K-1", "run": "R-1", "kind": "THEFT", "status": "WAITING",
  "outcome": null, "confidence": "MEDIUM", "summary": "...", "stolen": 85000, "frozen": 50000,
  "banks": ["BCB", "NEON"], "our_role": ["VICTIM"], "attention": ["FREEZE_ENDS_SOON", "UNSURE"],
- "cost_usd": "0.0143", "opened_at": "2027-01-01T23:10:00+06:00", "closed_at": null}
+ "linked_cases": 1, "cost_usd": "0.0143", "opened_at": "2027-01-01T23:10:00+06:00", "closed_at": null}
 ```
 
 `attention` is computed when the list is read:
@@ -252,8 +255,8 @@ Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 | --- | --- |
 | `FREEZE_ENDS_SOON` | A temporary freeze in this case is active. Also in a closed case, because closing doesn't keep the freeze |
 | `RULE_CHANGED` | A freeze is `UNDER_REVIEW` |
-| `ACTION_FAILED` | The case is not closed, and an action is `FAILED` or `UNKNOWN` |
-| `UNSURE` | `confidence` is `LOW`, or the newest decision has an `uncertainty` |
+| `ACTION_FAILED` | The case is not closed, and an action is `UNKNOWN`, or `FAILED` without a later one of the same type that worked |
+| `UNSURE` | `confidence` is `LOW`, or the newest decision or the closing step has an `uncertainty` |
 
 ## What each bank sees
 

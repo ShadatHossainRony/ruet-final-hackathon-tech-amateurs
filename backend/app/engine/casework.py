@@ -16,7 +16,7 @@ from app.engine.actions import check_starting_freezes, continue_open_actions
 from app.engine.closing import close_complaint, close_theft
 from app.engine.complaints import work_on_complaint
 from app.engine.context import RunContext
-from app.engine.theft import has_open_freeze_work, work_on_theft
+from app.engine.theft import confirm_again, has_open_freeze_work, work_on_theft
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ async def advance(run: RunContext, case_id: uuid.UUID) -> None:
     async with new_session() as db:
         case = await db.get_one(Case, case_id)
     if case.status == "CLOSED":
+        await continue_open_actions(run, case)
+        await confirm_again(run, case)
         return
     if case.city_case_id is None:
         await _open_at_the_city(run, case)

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.test_first_case import QUESTION, THEFT, TRANSFER, message, model  # noqa: F401
+from tests.test_first_case import THEFT, TRANSFER, message, model  # noqa: F401
 from tests.test_freezes import STATEMENT, bank_rule, city, rule, work  # noqa: F401
 from tests.test_loop import STARTED, joined
 
@@ -167,27 +167,6 @@ def test_a_relative_reports_the_same_theft_as_the_owner(
     assert [closed["outcome"] for closed in city.closed] == ["DUPLICATE"]
     told = city.closed[0]["message_to_caller"]
     assert "received your report" in told and "20,400" not in told
-
-
-def test_the_balance_is_told_only_to_the_owner(city, complaint, model, work) -> None:
-    model.claims = QUESTION | {"about": "OWN_ACCOUNT"}
-    model.reply = "Your balance is 9,000 Tk."
-    work(joined(), STARTED, complaint)
-    assert city.replies == [("MSG-6", "Your balance is 9,000 Tk.")]
-    facts = next(request.user for request in model.asked if request.purpose == "write_reply")
-    assert "9,000 Tk" in facts and "OH-77" not in facts  # nor who the others are
-
-
-def test_a_bank_question_is_answered_from_a_notice(city, model, work, sql) -> None:
-    sql("insert into users (email, name, password_hash, role, status) values "
-        "('o@x.com', 'O', 'x', 'ADMIN', 'APPROVED')")  # fmt: skip
-    sql("insert into notices (bank_id, title, body, created_by) select 'BCB', 'Hours', "
-        "'Closed on 3 January.', id from users")  # fmt: skip
-    model.claims = QUESTION
-    model.reply = "We are closed on 3 January."
-    work(joined(), STARTED, message(transfer_ref=None))
-    assert city.replies == [("MSG-6", "We are closed on 3 January.")]
-    assert sql("select array_length(reply_sources, 1) from messages") == [(1,)]
 
 
 def test_a_statement_is_read_together_with_the_first_message(city, model, work, sql) -> None:

@@ -17,7 +17,7 @@ from app.city.models import Freeze as CityFreeze
 from app.db.models import Action, Case, CaseTransfer, Evidence, Freeze, Message
 from app.db.session import new_session
 from app.documents.freeze_check import plan_release
-from app.engine.actions import OPEN, actions_of, start
+from app.engine.actions import OPEN, actions_of, ask, start
 from app.engine.answers import (
     RIGHT_CODE,
     everything_said,
@@ -28,7 +28,6 @@ from app.engine.answers import (
 from app.engine.closing import close
 from app.engine.context import RunContext
 from app.engine.judgement import Sign, day_of, honest_signs
-from app.engine.questions import ask
 from app.engine.tracing import Arrival, Place
 from app.engine.words import NOT_CONFIRMED, NOT_RELEASED, ONLY_THE_OWNER, Say, numbers_in, taka
 from app.llm import client as llm

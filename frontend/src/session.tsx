@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
+import { useSearchParams } from "react-router";
 import { ApiError, type Me, REFRESH_MS, type Run, api, useApi } from "./api";
 
 export const MeContext = createContext<Me | null>(null);
@@ -45,6 +46,13 @@ export const RunContext = createContext<{ run: Run | null; runs: Run[]; live: bo
   live: false,
 });
 export const useRun = () => useContext(RunContext);
+
+/** For links, so that the chosen run stays chosen on the next page. */
+export function useRunSearch(): string {
+  const [params] = useSearchParams();
+  const run = params.get("run");
+  return run ? `?run=${run}` : "";
+}
 
 export function useRuns() {
   return useApi<Run[]>("/runs", true);
