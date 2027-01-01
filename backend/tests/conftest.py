@@ -18,6 +18,7 @@ from tests.people import PASSWORD, Person, sign_in
 def database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     server = pgserver.get_server(tmp_path_factory.mktemp("pg"), cleanup_mode="delete")
     os.environ["DATABASE_URL"] = server.get_uri()
+    os.environ["CITY_KEY"] = "city-key"
     command.upgrade(Config("alembic.ini"), "head")
     yield server.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
     server.cleanup()

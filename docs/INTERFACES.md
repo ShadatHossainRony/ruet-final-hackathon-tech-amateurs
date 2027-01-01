@@ -33,6 +33,18 @@ The API and the worker are two containers from the same image. A crash in one do
 | `SEND_CODE` returns the real code and phone number | Never stored, never logged, never given to the model |
 | `CONNECTION_CHECK` comes with run `R-0` | Answer `200`, store nothing |
 
+## From the event API to the engine
+
+`POST /events` checks the key, saves the event and answers `200`. It does nothing else.
+
+- New events wait in `inbox_events` with the status `NEW`. The engine takes them in the order of `n` for each run.
+- The token of `BANK_JOINED` is not in `payload`. It waits in `run_banks.token` until the engine has sent it back and deletes it.
+- After a restart, the engine reads the city's inbox and gives each event to the same function. Known events are ignored:
+
+```python
+async def save_event(session, event: dict) -> bool          # False: we had it already
+```
+
 ## What the engine can call
 
 ### Ask the model
@@ -62,7 +74,7 @@ class LLMResult:
 - It saves every attempt with its cost by itself, also the failed ones.
 - It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time that is left after waiting.
 - It replaces phone numbers in `user` before the text leaves our server.
-- At most 3 calls run at the same time. The others wait in order, and the waiting counts toward `timeout_s`. A call takes about 4 seconds, and the provider allows 60 calls a minute for both runs together.
+- At most 3 calls run at the same time. The others wait in order, and the waiting counts toward `timeout_s`. The provider refuses a fourth one, and more than 60 a minute. Both runs, and everybody with the same key, share this. A call takes about 4 seconds.
 - Commit the message or the case before the call. Otherwise its cost can't be connected to it.
 
 ### Read a PDF

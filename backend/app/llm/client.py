@@ -27,11 +27,12 @@ from app.phones import replace_phones
 
 log = logging.getLogger(__name__)
 
-# Measured on 1 January: with 3 at once, 10 of 10 calls worked at the first try. With 5 at
-# once, 2 of 5 needed a second one. The provider allows 60 calls a minute.
+# The provider refuses a fourth call at the same time, and more than 60 a minute. Everybody who
+# uses the same key shares this limit.
 CALLS_AT_ONCE = 3
 FIRST_ATTEMPT_SHARE = 0.6
 SHORTEST_USEFUL_ATTEMPT = 1.0
+LONGEST_WAIT = 4.0
 
 Status = Literal["OK", "INVALID", "TIMEOUT", "ERROR"]
 Messages = list[dict[str, str]]
@@ -226,9 +227,11 @@ def _seconds_to_wait(error: openai.RateLimitError) -> float:
     headers = error.response.headers
     value = headers.get("retry-after") or headers.get("x-ratelimit-reset-requests") or "2"
     try:
-        return float(value.removesuffix("s"))
+        seconds = float(value.removesuffix("s"))
     except ValueError:
-        return 2
+        seconds = 2
+    # A slot is free again after a few seconds, even if the minute is not over.
+    return min(seconds, LONGEST_WAIT)
 
 
 async def _save(request: LLMRequest, attempt: _Attempt) -> None:
