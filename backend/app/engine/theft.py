@@ -22,6 +22,7 @@ from app.db.models import (
     Correction,
     Evidence,
     Freeze,
+    Message,
 )
 from app.db.session import new_session
 from app.documents.freeze_check import (
@@ -54,6 +55,7 @@ from app.engine.judgement import (
     sign_of_correction,
     signs_of_account,
     signs_of_claim,
+    what_speaks_for_it,
     why_spared,
 )
 from app.engine.learning import find_correction, note_use
@@ -119,10 +121,21 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
         is_reported = place.account.account_id == reported.to_account
         return None if is_reported else why_spared(place, now)
 
-    trail = await trace(
-        run, case, reported, lambda place: bool(spared(place) or honest_signs(place, now))
-    )
+    try:
+        trail = await trace(
+            run, case, reported, lambda place: bool(spared(place) or honest_signs(place, now))
+        )
+    except CityError:
+        # A temporary freeze at another bank must not end because this one is down.
+        last = await _last_decision(case.id)
+        if last and last.detail["decision"] == "FREEZE":
+            await keep_freezes(run, case)
+        raise
     await _save_trail(run, case, trail)
+    for account_id in trail.unreachable:
+        title = f"We can't look at {account_id} now"
+        await _note(run, case, title, "Its bank doesn't answer. We try again in a moment.")
+        run.look_again(case.id, run.clock.seconds_per_minute)
     judgement = await _decide(run, case, reported, trail)
     if judgement and judgement.decision != "NO_FREEZE":
         await _watch(run, case, trail)
@@ -132,12 +145,15 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
                 title = f"We leave the money on {place.account.account_id} alone"
                 await _note(run, case, title, reason)
             else:
-                await _freeze(run, case, place)
+                why = ""
+                if place.account.account_id != reported.to_account:
+                    why = f" Nobody reported this account. {what_speaks_for_it(place, now)}"
+                await _freeze(run, case, place, why)
     if judgement is None or judgement.decision != "NO_FREEZE":
         await keep_freezes(run, case)  # otherwise a temporary freeze ends by itself
     elif judgement.points <= TOO_LITTLE:
         await _release_ours(run, case, judgement)
-    return await _is_settled(case, judgement, trail)
+    return not trail.unreachable and await _is_settled(case, judgement, trail)
 
 
 async def _is_settled(case: Case, judgement: Judgement | None, trail: Trail) -> bool:
@@ -353,6 +369,10 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
             .order_by(CaseStep.id)
         )
         said = list(steps)
+        accounts = await db.scalars(
+            select(Message.customer_accounts).where(Message.case_id == case_id)
+        )
+        is_about_own_money = any(reported.from_account in own for own in accounts)
     messages = [detail["understood"] for kind, detail in said if kind == "MESSAGE"]
     # Several people may write about one theft. The one who was there knows more.
     first = next((claims for claims in messages if claims["story"] in TRICKED), messages[0])
@@ -370,6 +390,7 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
         contradicts_itself=bool(later) and later[-1]["contradicts_itself"],
         agrees_with_record=bool(amount)
         and abs(amount - reported.amount) <= reported.amount * MOST_DIFFERENCE,
+        is_about_own_money=is_about_own_money,
     )
 
 
@@ -406,6 +427,16 @@ async def _earlier_payments(run: RunContext, reported: Transfer) -> int | None:
     return sum(transfer.other == reported.to_account for transfer in earlier)
 
 
+async def _last_decision(case_id: uuid.UUID) -> CaseStep | None:
+    async with new_session() as db:
+        return await db.scalar(
+            select(CaseStep)
+            .where(CaseStep.case_id == case_id, CaseStep.kind == "DECISION")
+            .order_by(CaseStep.id.desc())
+            .limit(1)
+        )
+
+
 async def _save_decision(
     run: RunContext,
     case: Case,
@@ -424,12 +455,7 @@ async def _save_decision(
     if judgement.decision == "FREEZE" and left < LEAST_WORTH_FREEZING:
         title = "This looks like a theft, but nothing is left to freeze"
     async with new_session.begin() as db:
-        last = await db.scalar(
-            select(CaseStep)
-            .where(CaseStep.case_id == case.id, CaseStep.kind == "DECISION")
-            .order_by(CaseStep.id.desc())
-            .limit(1)
-        )
+        last = await _last_decision(case.id)
         if last and (last.title, last.reason) == (title, judgement.reason):
             return
         doubts = []
@@ -459,7 +485,7 @@ async def _save_decision(
 # Freezes
 
 
-async def _freeze(run: RunContext, case: Case, place: Place) -> None:
+async def _freeze(run: RunContext, case: Case, place: Place, why: str) -> None:
     account, now = place.account, run.clock.now()
     held = await held_on(case.id, account.account_id)
     if held.is_waiting or now + FREEZING_TAKES > run.clock.ends_at:
@@ -499,7 +525,7 @@ async def _freeze(run: RunContext, case: Case, place: Place) -> None:
             bank_id=account.bank,
             amount=part,
             title=f"We ask {account.bank} to freeze {taka(part)} on {account.account_id}",
-            reason=f"{taka(place.remaining)} of the stolen money is still there.",
+            reason=f"{taka(place.remaining)} of the stolen money is still there.{why}",
         )
 
 

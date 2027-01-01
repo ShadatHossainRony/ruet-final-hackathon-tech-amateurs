@@ -100,3 +100,34 @@ def test_an_owner_may_name_the_account_that_paid(city, complaint, model, work) -
     model.claims = model.claims | {"account_ids": ["OH-77"]}
     work(joined(), STARTED, complaint)
     assert [closed["outcome"] for closed in city.closed] == ["RELEASED"]
+
+
+def test_a_bank_that_is_down_does_not_stop_the_rest(city, model, work, bank_rule, sql) -> None:
+    """Half of the money is at a bank that doesn't answer. The other half is frozen meanwhile."""
+    moves_on(city)
+    city.accounts["NB-2000"]["balance"] = 0
+    half = city.transfers[1] | {"amount": 10_200}
+    city.transfers[1:] = [half, half | {"ref": "TX-3", "to_account": "DW-9", "to_bank": "DOEL"}]
+    answer = city.answer
+
+    def without_doel(method, path, body):
+        if "DW-9" in path:
+            return 503, {"error": "BANK_DOWN", "message": "..."}
+        return answer(method, path, body)
+
+    city.answer = without_doel
+    bank_rule("X-1", rule())
+    city.results = {"REQUEST_FREEZE": [FROZEN]}
+    work(joined(), STARTED, message())
+    assert [r["account_id"] for r in city.requests("REQUEST_FREEZE")] == ["NB-3000"]
+    assert ("We can't look at DW-9 now",) in sql("select title from case_steps")
+    assert sql("select status from cases") == [("OPEN",)]
+
+
+def test_a_stranger_who_names_a_transfer_is_not_enough(city, model, work, bank_rule) -> None:
+    from app.engine.judgement import Claim, judge, signs_of_claim
+
+    told = Claim("IMPERSONATION", agrees_with_record=True)
+    assert judge(signs_of_claim(told, 0), has_statement=False).decision == "FREEZE"
+    stranger = Claim("IMPERSONATION", agrees_with_record=True, is_about_own_money=False)
+    assert judge(signs_of_claim(stranger, 0), has_statement=False).decision == "WAIT"

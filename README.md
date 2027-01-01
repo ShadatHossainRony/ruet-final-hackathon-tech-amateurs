@@ -77,7 +77,7 @@ Many cases run side by side. One that waits for a caller or a bank holds up nobo
 
 | Kind of sign | For a theft | Against it |
 | --- | --- | --- |
-| Story | Gave away a code, trusted an impostor, or paid for a promised prize or job **+2**. Says they made no payment **+1**. Amount agrees with the record **+1**. Later statement supports the message **+1** | Sent by mistake, or a quarrel over goods **−3**. Statement contradicts the message **−2** |
+| Story | Gave away a code, trusted an impostor, or paid for a promised prize or job **+2**. Says they made no payment **+1**. Amount agrees with the record **+1**. Later statement supports the message **+1** | Sent by mistake, or a quarrel over goods **−3**. Statement contradicts the message **−2**. The money left somebody else's account **−1** |
 | Relationship | The two accounts never dealt before **+1** | Caller paid this account at least twice before **−3** |
 | Flow | Most of the money left again within an hour **+2**. Three or more new payers in seven days, not for shops and agents **+2**. Taken out as cash **+1** | |
 | Profile | Account at most 90 days old, SIM changed in the last seven days, far more income than usual **+1** each | Steady income over months: a business **−3**, an agent **−2** |

@@ -44,6 +44,7 @@ class Claim:
     statement_is_clear: bool = True
     contradicts_itself: bool = False
     agrees_with_record: bool = False
+    is_about_own_money: bool = True
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,8 @@ def signs_of_claim(claim: Claim, earlier_payments: int | None) -> list[Sign]:
         signs.append(Sign("STORY", -2, "the statement contradicts the message"))
     elif claim.has_statement and claim.statement_is_clear and claim.story in TRICKED:
         signs.append(Sign("STORY", 1, "the statement supports the message"))
+    if not claim.is_about_own_money:
+        signs.append(Sign("STORY", -1, "the money left an account of somebody else"))
     if earlier_payments == 0:
         signs.append(Sign("RELATIONSHIP", 1, "the two accounts never dealt before"))
     elif earlier_payments and earlier_payments >= 2:
@@ -148,6 +151,13 @@ def honest_signs(place: Place, now: datetime) -> list[Sign]:
     if account.type == "AGENT" and steady and passes_on:
         return [Sign("HONEST", -2, "it is an agent, where money always goes in and out")]
     return []
+
+
+def what_speaks_for_it(place: Place, now: datetime) -> str:
+    """For an account that nobody reported. An officer there wants to know why."""
+    signs = [*_flow(place, now), *_profile(place, now), *_network(place)]
+    texts = "; ".join(sign.text for sign in signs)
+    return f"What speaks for it: {texts}." if texts else "It shows no other sign of a theft."
 
 
 def why_spared(place: Place, now: datetime) -> str | None:

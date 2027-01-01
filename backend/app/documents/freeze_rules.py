@@ -29,9 +29,11 @@ from app.llm import client as llm
 log = logging.getLogger(__name__)
 
 READING = "1"  # change it with the instructions or the form, and all documents are read again
-SECONDS_TO_READ = 60
+SECONDS_TO_READ = 80
 MOST_READINGS = 2  # the second one is told what was wrong with the first
 SECONDS_BEFORE_READING_AGAIN = 60
+SECONDS_BEFORE_READING_AGAIN_IN_A_RUN = 10
+SECONDS_BEFORE_A_SECOND_CALL = 12  # a reading takes about ten
 
 # Many manuals only mention freezes. Those that regulate them name what a request must contain.
 _FREEZE = re.compile(r"freez|froze|ফ্রিজ|স্থগিত", re.IGNORECASE)
@@ -167,7 +169,10 @@ async def rules_of(run_id: uuid.UUID | None, bank_id: str, at: datetime) -> Bank
         rules = await _read(documents, run_id)
         if rules is None:
             log.error("Nobody could read the freeze rules of %s", bank_id)
-            _not_before[key] = time.monotonic() + SECONDS_BEFORE_READING_AGAIN
+            pause = (
+                SECONDS_BEFORE_READING_AGAIN_IN_A_RUN if run_id else SECONDS_BEFORE_READING_AGAIN
+            )
+            _not_before[key] = time.monotonic() + pause
             return None
         async with new_session.begin() as db:
             await db.execute(
@@ -206,7 +211,7 @@ async def _read(documents: list[Document], run_id: uuid.UUID | None) -> BankRule
     mistakes: list[str] = []
     for _ in range(MOST_READINGS):
         problems = f"\n\nAn earlier reading had these mistakes: {'; '.join(mistakes)}"
-        result = await llm.complete(
+        result = await _ask_without_hanging(
             llm.LLMRequest(
                 purpose="read_rule",
                 system=INSTRUCTIONS,
@@ -225,6 +230,29 @@ async def _read(documents: list[Document], run_id: uuid.UUID | None) -> BankRule
             return rules
         log.warning("The reading doesn't fit the documents: %s", "; ".join(mistakes))
     return None
+
+
+_slow_calls: set[asyncio.Task[llm.LLMResult]] = set()
+
+
+async def _ask_without_hanging(request: llm.LLMRequest) -> llm.LLMResult:
+    """Sometimes a call hangs. Frozen money waits for this one, so a second call is worth it.
+
+    The slower one may finish, so that its cost is recorded too.
+    """
+    first = asyncio.create_task(llm.complete(request))
+    await asyncio.wait({first}, timeout=SECONDS_BEFORE_A_SECOND_CALL)
+    if first.done():
+        return first.result()
+    running = {first, asyncio.create_task(llm.complete(request))}
+    while True:
+        done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+        result = done.pop().result()
+        if result.status == "OK" or not running:
+            _slow_calls.update(running)
+            for call in running:
+                call.add_done_callback(_slow_calls.discard)
+            return result
 
 
 def _with_heading(document: Document) -> str:

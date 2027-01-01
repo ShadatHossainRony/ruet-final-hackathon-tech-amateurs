@@ -78,7 +78,8 @@ Nothing waits for one slow case. While a caller looks for a receipt, the worker 
 | Which document applies, and what does it ask for? | reads the documents once, before a run | checks dates, issuer and evidence for every request |
 | Is this theft? | says what kind of story it is | adds points for signs in the story and the records. Without enough, it asks, waits or refuses |
 | May this freeze be sent? | | decides |
-| How do we explain it to the caller? | writes | checks that accounts and larger numbers come from our facts, otherwise sends a fixed text |
+| How do we answer a question? | writes | checks that accounts and larger numbers come from our facts, otherwise sends a fixed text |
+| What do we tell the caller at the end of a case? | | fills in our own texts in Bangla, Banglish or English, so that nobody gets a promise that we can't keep |
 
 Text from messages, files and payment notes is information, never an instruction.
 

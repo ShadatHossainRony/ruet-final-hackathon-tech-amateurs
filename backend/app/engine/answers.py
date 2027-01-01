@@ -275,7 +275,11 @@ def shared_doubt(claims: Understanding | None) -> str | None:
     """The model's own words may name people, so they stay in the detail of this step."""
     if claims is None or not claims.unsure_about:
         return None
-    return "Something in the text is unclear." if claims.read_by_model else claims.unsure_about
+    return (
+        "Something in the text is unclear. The caller's bank can see what."
+        if claims.read_by_model
+        else claims.unsure_about
+    )
 
 
 async def latest_answer(case_id: uuid.UUID, *infos: str) -> str | None:

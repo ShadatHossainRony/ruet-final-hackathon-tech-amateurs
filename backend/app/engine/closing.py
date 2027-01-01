@@ -140,9 +140,10 @@ def outcome_of_theft(stolen: int | None, frozen: int) -> str:
 
 
 def _about_the_money(stolen: int | None, frozen: int) -> Say:
+    """Fixed texts only. A model might promise a call or a date that nobody has agreed to."""
     if stolen is None:
         return Say(
-            facts=["We could not find the payment in the bank's records, so we could not act."],
+            facts=[],
             bn="আপনি যে লেনদেনের কথা বলেছেন, তা ব্যাংকের রেকর্ডে খুঁজে পাইনি। তাই কিছু আটকাতে পারিনি। "
             "লেনদেনের আইডি পেলে আবার লিখুন।",
             banglish="Apni je transaction er kotha bolechen, ta bank er record e khuje paini. Tai "
@@ -152,11 +153,7 @@ def _about_the_money(stolen: int | None, frozen: int) -> Say:
         )
     if not frozen:
         return Say(
-            facts=[
-                f"The reported payment is {taka(stolen)}.",
-                "We found it in the bank's records, but none of the money is frozen.",
-                "The customer should report it to the police and keep the report.",
-            ],
+            facts=[],
             bn=f"আপনার {taka(stolen)} এর লেনদেনটি ব্যাংকের রেকর্ডে পেয়েছি, কিন্তু টাকা আটকানো যায়নি। "
             "আমরা দুঃখিত। থানায় জিডি করে কপি রাখুন।",
             banglish=f"Apnar {taka(stolen)} er transaction bank er record e peyechi, kintu taka "
@@ -164,12 +161,20 @@ def _about_the_money(stolen: int | None, frozen: int) -> Say:
             en=f"We found your payment of {taka(stolen)}, but none of it is frozen. We are sorry. "
             "Please report it to the police and keep the report.",
         )
+    if frozen >= stolen:
+        return Say(
+            facts=[],
+            bn=f"আপনার {taka(stolen)} এর পুরোটাই আটকানো হয়েছে। যে অ্যাকাউন্টে টাকা গেছে, সেখান থেকে কেউ "
+            "তা তুলতে পারবে না। টাকা ফেরতের বিষয়টি ব্যাংক দেখবে, তবে তারিখ আমরা এখন বলতে পারছি না।",
+            banglish=f"Apnar {taka(stolen)} er purotai atkano hoyeche. Je account e taka geche, "
+            "shekhan theke keu ta tulte parbe na. Taka ferot er bishoy ta bank dekhbe, tobe "
+            "tarikh amra ekhon bolte parchi na.",
+            en=f"All of your {taka(stolen)} is now frozen. Nobody can take it out of the account "
+            "that it went to. The banks will decide about returning it. We can't give you a date "
+            "yet.",
+        )
     return Say(
-        facts=[
-            f"The reported payment is {taka(stolen)}.",
-            f"{taka(frozen)} of it is now frozen and can't be taken out.",
-            "The banks decide about returning it. We can't promise a date.",
-        ],
+        facts=[],
         bn=f"আপনার {taka(stolen)} এর মধ্যে {taka(frozen)} আটকানো হয়েছে, কেউ তুলতে পারবে না। টাকা ফেরতের "
         "বিষয়টি ব্যাংক দেখবে।",
         banglish=f"Apnar {taka(stolen)} er moddhe {taka(frozen)} atkano hoyeche, keu tulte parbe "

@@ -57,6 +57,7 @@ class Place:
 class Trail:
     places: list[Place]  # in the order in which the money reached them
     transfers: dict[str, tuple[Transfer, int]]  # and the stolen part
+    unreachable: list[str] = field(default_factory=list)  # accounts whose bank is down
 
 
 def follow(
@@ -107,16 +108,23 @@ async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Tr
     """`stops_at` says whether the money stops at a place, such as an honest shop."""
     found = {reported.ref: (reported, reported.amount)}
     places: dict[str, Place] = {}
+    unreachable: list[str] = []
     waiting = [reported.to_account]
     lookups = 0
     while waiting and lookups < MOST_LOOKUPS:
         account_id = waiting.pop(0)
-        if account_id in (CASH, UNKNOWN, reported.from_account):
+        if account_id in (CASH, UNKNOWN, reported.from_account, *unreachable):
             continue
         place = places.get(account_id)
         if place is None:
             lookups += 1
-            place = await _visit(run, case, account_id, reported.at)
+            try:
+                place = await _visit(run, case, account_id, reported.at)
+            except CityError:
+                if account_id == reported.to_account:
+                    raise  # without it we know nothing
+                unreachable.append(account_id)  # the money may also be elsewhere
+                continue
             places[account_id] = place
         place.arrivals = {
             ref: Arrival(ref, transfer.at, stolen)
@@ -139,7 +147,7 @@ async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Tr
             transfer = known[0] if known else await _whole_transfer(run, place.account, moved)
             found[moved.ref] = (transfer, stolen)
             waiting.append(transfer.to_account)
-    return Trail([place for place in places.values() if place.arrivals], found)
+    return Trail([place for place in places.values() if place.arrivals], found, unreachable)
 
 
 # Another report counts only if we believed it, and if somebody else wrote it.
