@@ -11,6 +11,8 @@ x-backend: &backend
     CITY_URL: http://city:12027
     CITY_KEY: ${CITY_KEY:-}
     OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.tokens.bd/v1}
+    LLM_MODEL: ${LLM_MODEL:-claude-haiku-5-5}
 
 services:
   # The Test Runner of the organizers

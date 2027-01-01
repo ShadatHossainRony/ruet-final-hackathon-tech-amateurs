@@ -9,7 +9,7 @@ backend/app/
   events/        event API, inbox
   city/          Byte City client
   engine/        worker, decisions, prompts
-  llm/           OpenAI client, cost records
+  llm/           client for the language model, prices
   extraction/    text from PDFs
   records/       add_step, masking
   portal/        routes for the front end
@@ -45,7 +45,8 @@ class LLMRequest:
     system: str
     user: str                    # untrusted text goes here, never into system
     schema: dict                 # JSON Schema of the answer
-    timeout_s: float = 20
+    timeout_s: float = 30
+    max_tokens: int = 800        # of the answer. Bangla needs many
     run_id: UUID | None = None
     case_id: UUID | None = None
     message_id: UUID | None = None
@@ -59,9 +60,10 @@ class LLMResult:
 
 - It never raises for a model failure. The engine handles all four statuses.
 - It saves every attempt with its cost by itself, also the failed ones.
-- It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time.
+- It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time that is left after waiting.
 - It replaces phone numbers in `user` before the text leaves our server.
-- At most 3 calls run at the same time. The others wait, and the waiting counts toward `timeout_s`. We change the 3 after measuring.
+- At most 3 calls run at the same time. The others wait in order, and the waiting counts toward `timeout_s`. A call takes about 4 seconds, and the provider allows 60 calls a minute for both runs together.
+- Commit the message or the case before the call. Otherwise its cost can't be connected to it.
 
 ### Read a PDF
 

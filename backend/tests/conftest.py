@@ -69,3 +69,17 @@ def admin(client: TestClient) -> Person:
 
     client.portal.call(create_admin, "admin@golden-hour.com", "Admin", PASSWORD)
     return Person(client, sign_in(client, "admin@golden-hour.com"))
+
+
+@pytest.fixture
+def sql(client: TestClient, database: str):
+    """Runs one statement and commits it."""
+    engine = create_engine(database)
+
+    def run(statement: str, **values):
+        with engine.begin() as connection:
+            result = connection.execute(text(statement), values)
+            return result.all() if result.returns_rows else None
+
+    yield run
+    engine.dispose()

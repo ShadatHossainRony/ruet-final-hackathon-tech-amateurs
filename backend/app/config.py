@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     city_url: str = "http://localhost:12027"
     city_key: SecretStr = SecretStr("")
     openai_api_key: SecretStr = SecretStr("")
+    openai_base_url: str = "https://api.tokens.bd/v1"
+    llm_model: str = "claude-haiku-5-5"
     log_level: str = "INFO"
     git_commit: str = "unknown"
 

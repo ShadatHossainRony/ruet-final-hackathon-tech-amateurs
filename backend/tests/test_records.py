@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
 
 from tests.people import Person, approve, sign_up
 
@@ -28,20 +27,6 @@ def sample(client: TestClient) -> None:
             await fill(db)
 
     client.portal.call(run)
-
-
-@pytest.fixture
-def sql(client: TestClient, database: str):
-    """Runs one statement and commits it."""
-    engine = create_engine(database)
-
-    def run(statement: str, **values):
-        with engine.begin() as connection:
-            result = connection.execute(text(statement), values)
-            return result.all() if result.returns_rows else None
-
-    yield run
-    engine.dispose()
 
 
 @pytest.fixture

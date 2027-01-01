@@ -19,7 +19,7 @@ flowchart LR
         db[("PostgreSQL<br/>inbox, cases, records")]
     end
 
-    openai["OpenAI"]
+    model["Claude Haiku 5.5<br/>through BD Tokens"]
 
     city -- "events" --> caddy
     people --> caddy
@@ -28,7 +28,7 @@ flowchart LR
     api -- "save, then answer 200" --> db
     worker <--> db
     worker -- "look up, ask, freeze, close" --> city
-    worker -- "read, propose" --> openai
+    worker -- "read, propose" --> model
 ```
 
 Two ideas hold it together:
@@ -106,6 +106,8 @@ The banks share a service, not their customers. The caller's bank sees the messa
 ## The model is treated as a stranger
 
 Our callers include criminals, and the model reads what they write. So it gets no tools, no keys and no access to the database. It receives text and returns an answer in a fixed form. The worst thing a malicious message can produce is a wrong answer, and wrong answers are what the checks in code are for.
+
+We chose the model with ten invented messages in Bangla, Banglish and English, one of which gives the model an order. It understood all ten, in about 4 seconds and for 0.00006 dollars each. Ten messages are a first check, not a proof. `python -m evals.understanding` repeats it.
 
 ## Choices
 
