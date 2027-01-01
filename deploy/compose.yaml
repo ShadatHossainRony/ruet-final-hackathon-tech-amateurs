@@ -15,7 +15,8 @@ x-backend: &backend
     DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?}@db:5432/golden_hour
     CITY_URL: ${CITY_URL:?}
     CITY_KEY: ${CITY_KEY:-}
-    LLM_API_KEY: ${LLM_API_KEY:?}
+    # Older servers still have this key under its former name.
+    LLM_API_KEY: ${LLM_API_KEY:-${OPENAI_BACKUP_API_KEY:?}}
     LLM_BASE_URL: ${LLM_BASE_URL:-https://api.tokens.bd/v1}
   networks: [default, city]
   cap_drop: [ALL]
