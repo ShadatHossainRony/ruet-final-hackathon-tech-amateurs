@@ -22,6 +22,7 @@ from app.engine.catch_up import (
     put_back_unfinished,
 )
 from app.engine.context import RunContext
+from app.engine.desk import Desk
 from app.engine.handlers import HANDLERS
 from app.events.inbox import source_id
 
@@ -40,6 +41,7 @@ async def run(stop: asyncio.Event) -> None:
         engine = Engine(connection)
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(_repeat(engine.handle_new_events, LOOK_EVERY, stop))
+            tasks.create_task(_repeat(engine.start_due_work, LOOK_EVERY, stop))
             tasks.create_task(_repeat(engine.catch_up, CATCH_UP_EVERY, stop))
 
 
@@ -59,6 +61,7 @@ class Engine:
     def __init__(self, connection: httpx.AsyncClient) -> None:
         self._connection = connection
         self._runs: dict[uuid.UUID, RunContext] = {}
+        self.desk = Desk()
 
     def context(self, run: Run) -> RunContext:
         if run.id not in self._runs:
@@ -71,6 +74,12 @@ class Engine:
             await end_replaced_runs(db)
             runs = await open_runs(db)
         await asyncio.gather(*(catch_up(run, self.context(run).city) for run in runs))
+
+    async def start_due_work(self) -> None:
+        async with new_session() as db:
+            runs = [run for run in await open_runs(db) if run.status == "RUNNING"]
+        for run in runs:
+            await self.desk.start_due_work(self.context(run))
 
     async def handle_new_events(self) -> None:
         """Everything that waits now, run by run."""

@@ -1,0 +1,202 @@
+"""Ends a case: the outcome from the freezes, a message to the caller, a report to the bank."""
+
+import uuid
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.city.errors import CityError, MaybeHappened
+from app.db.models import Case, CaseTransfer, Evidence, Freeze, Message
+from app.db.session import new_session
+from app.engine import words
+from app.engine.context import RunContext
+from app.engine.transfers import REPORTED
+from app.engine.words import Say, taka
+from app.records.steps import add_step
+
+SECONDS_TO_SEND = 15  # keep these free at the end, for the request itself
+
+
+async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
+    async with new_session() as db:
+        case = await db.get_one(Case, case_id)
+        language = await _language_of(db, case_id)
+        is_theirs = await _callers_own_the_money(db, case_id)
+        # A temporary freeze ends by itself, so it has saved nothing.
+        frozen = await db.scalar(
+            select(func.coalesce(func.sum(Freeze.amount), 0)).where(
+                Freeze.case_id == case_id, Freeze.kind == "PERMANENT", Freeze.status == "ACTIVE"
+            )
+        )
+    frozen = int(frozen)
+    about_the_money = _about_the_money(case.stolen_amount, frozen)
+    await close(
+        run,
+        case,
+        outcome=outcome_of_theft(case.stolen_amount, frozen),
+        say=about_the_money if is_theirs else words.REPORT_RECEIVED,
+        language=language,
+        report=_report(case, frozen),
+        reason=f"{taka(frozen)} of {taka(case.stolen_amount or 0)} is frozen for good.",
+    )
+
+
+async def close_complaint(run: RunContext, case_id: uuid.UUID) -> None:
+    """Nobody has shown that the money may be released, so it stays where it is."""
+    async with new_session() as db:
+        case = await db.get_one(Case, case_id)
+        language = await _language_of(db, case_id)
+    await close(
+        run,
+        case,
+        outcome="RELEASE_REFUSED",
+        say=NOT_RELEASED,
+        language=language,
+        report=f"{case.summary} Nothing was released, because the checks were not completed.",
+        reason="The checks that a release needs were not completed.",
+        uncertainty="The customer may be right. Somebody at the bank should look at it.",
+    )
+
+
+NOT_RELEASED = Say(
+    facts=[],
+    bn="আপনার অনুরোধ আমরা পেয়েছি, কিন্তু প্রয়োজনীয় যাচাই শেষ হয়নি। তাই কিছু ছাড়তে পারিনি। "
+    "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
+    banglish="Apnar onurodh amra peyechi, kintu dorkari jachai shesh hoyni. Tai kichu charte "
+    "parini. Porichoypotro ar takar utsher kagoj niye apnar bank er branch e jogajog korun.",
+    en="We have received your request, but could not complete the checks it needs, so we have "
+    "not released anything. Please take your ID and papers about where the money came from to "
+    "your bank's branch.",
+)
+
+
+def outcome_of_theft(stolen: int | None, frozen: int) -> str:
+    if not frozen:
+        return "LOST"
+    return "RECOVERED" if frozen >= (stolen or 0) else "PARTIAL"
+
+
+def _about_the_money(stolen: int | None, frozen: int) -> Say:
+    if stolen is None:
+        return Say(
+            facts=["We could not find the payment in the bank's records, so we could not act."],
+            bn="আপনি যে লেনদেনের কথা বলেছেন, তা ব্যাংকের রেকর্ডে খুঁজে পাইনি। তাই কিছু আটকাতে পারিনি। "
+            "লেনদেনের আইডি পেলে আবার লিখুন।",
+            banglish="Apni je transaction er kotha bolechen, ta bank er record e khuje paini. Tai "
+            "kichu atkate parini. Transaction id pele abar likhun.",
+            en="We could not find the payment you wrote about in the bank's records, so we could "
+            "not freeze anything. Please write again if you find the transaction id.",
+        )
+    if not frozen:
+        return Say(
+            facts=[
+                f"The reported payment is {taka(stolen)}.",
+                "We found it in the bank's records, but none of the money is frozen.",
+                "The customer should report it to the police and keep the report.",
+            ],
+            bn=f"আপনার {taka(stolen)} এর লেনদেনটি ব্যাংকের রেকর্ডে পেয়েছি, কিন্তু টাকা আটকানো যায়নি। "
+            "আমরা দুঃখিত। থানায় জিডি করে কপি রাখুন।",
+            banglish=f"Apnar {taka(stolen)} er transaction bank er record e peyechi, kintu taka "
+            "atkano jayni. Amra dukkhito. Thanay GD kore copy rakhun.",
+            en=f"We found your payment of {taka(stolen)}, but none of it is frozen. We are sorry. "
+            "Please report it to the police and keep the report.",
+        )
+    return Say(
+        facts=[
+            f"The reported payment is {taka(stolen)}.",
+            f"{taka(frozen)} of it is now frozen and can't be taken out.",
+            "The banks decide about returning it. We can't promise a date.",
+        ],
+        bn=f"আপনার {taka(stolen)} এর মধ্যে {taka(frozen)} আটকানো হয়েছে, কেউ তুলতে পারবে না। টাকা ফেরতের "
+        "বিষয়টি ব্যাংক দেখবে।",
+        banglish=f"Apnar {taka(stolen)} er moddhe {taka(frozen)} atkano hoyeche, keu tulte parbe "
+        "na. Taka ferot er bishoy ta bank dekhbe.",
+        en=f"Of your {taka(stolen)}, {taka(frozen)} is now frozen and can't be taken out. The "
+        "banks will decide about returning it.",
+    )
+
+
+def _report(case: Case, frozen: int) -> str:
+    if case.stolen_amount is None:
+        return f"{case.summary} The transfer was not found in the records. Nothing was frozen."
+    return (
+        f"{case.summary} Reported and found in the records: {taka(case.stolen_amount)}. "
+        f"Frozen for good: {taka(frozen)}."
+    )
+
+
+async def close(
+    run: RunContext,
+    case: Case,
+    *,
+    outcome: str,
+    say: Say,
+    language: str,
+    report: str,
+    reason: str,
+    uncertainty: str | None = None,
+) -> None:
+    time_left = run.clock.seconds_until(run.clock.ends_at) - SECONDS_TO_SEND
+    to_caller = await words.write(
+        say, language, run_id=run.run_id, case_id=case.id, timeout_s=min(20, time_left)
+    )
+    async with new_session() as db:
+        evidence = list(
+            await db.scalars(
+                select(Evidence.evidence_id)
+                .where(Evidence.case_id == case.id)
+                .order_by(Evidence.city_at)
+            )
+        )
+    try:
+        await run.city.close(case.city_case_id, outcome, to_caller, report, evidence)
+    except MaybeHappened:
+        known = {found.case_id: found for found in (await run.city.run()).cases}
+        if known[case.city_case_id].closed_at is None:
+            raise
+    except CityError as error:
+        if error.code != "CASE_CLOSED":  # closed before a restart
+            raise
+    async with new_session.begin() as db:
+        saved = await db.get_one(Case, case.id)
+        saved.status = "CLOSED"
+        saved.outcome = outcome
+        saved.message_to_caller = to_caller
+        saved.report_to_bank = report
+        saved.closed_at = run.clock.now()
+        await add_step(
+            db,
+            case.id,
+            "CLOSE",
+            f"Case closed: {outcome.replace('_', ' ').lower()}",
+            city_at=run.clock.now(),
+            reason=reason,
+            uncertainty=uncertainty,
+            evidence_ids=evidence,
+        )
+
+
+async def _language_of(db: AsyncSession, case_id: uuid.UUID) -> str:
+    language = await db.scalar(
+        select(Message.language)
+        .where(Message.case_id == case_id)
+        .order_by(Message.city_at)
+        .limit(1)
+    )
+    return language or "en"
+
+
+async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
+    """Everybody in the case gets the same message, so one stranger is enough to say less."""
+    from_account = await db.scalar(
+        select(CaseTransfer.from_account)
+        .join(
+            Evidence,
+            (Evidence.case_id == CaseTransfer.case_id) & (Evidence.evidence_id == CaseTransfer.ref),
+        )
+        .where(CaseTransfer.case_id == case_id, Evidence.info == REPORTED)
+    )
+    if from_account is None:
+        return True  # we found nothing, so there is nothing to give away
+    accounts = await db.scalars(select(Message.customer_accounts).where(Message.case_id == case_id))
+    return all(from_account in own for own in accounts)
