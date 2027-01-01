@@ -1,0 +1,48 @@
+/* The page of one case */
+
+/* Map of the money */
+.map { overflow-x: auto; margin: 0 -0.3rem; padding: 0.3rem; border-radius: 8px; }
+.map svg { display: block; max-width: none; font-size: 13px; }
+.map text { fill: var(--ink); font-variant-numeric: tabular-nums; }
+.map-bank { fill: var(--paper); }
+.map .map-bank-name { font-size: 12.5px; fill: var(--soft); font-weight: 600; }
+.map-line { fill: none; stroke: #7a8296; stroke-width: 2; }
+#map-arrow path { fill: #7a8296; }
+.map-card { fill: var(--card); stroke: #a9a798; stroke-width: 1.5; }
+.map-account.start .map-card { stroke: var(--ink); stroke-width: 3; }
+.map-account.frozen .map-card { fill: var(--gold-wash); stroke: var(--gold); stroke-width: 3; }
+.map-exit { fill: var(--bad-wash); stroke: var(--bad); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.map-name { font-size: 14.5px; font-weight: 700; }
+.map-amount { font-weight: 650; }
+.map .map-time { font-size: 12px; fill: var(--soft); }
+.map .map-frozen { font-weight: 650; fill: var(--gold-ink); }
+.map-track { fill: #fff; stroke: var(--gold); }
+.map-gold { fill: var(--gold); }
+.map-lock path { fill: none; stroke: var(--gold-ink); stroke-width: 1.5; }
+.map-lock rect { fill: var(--gold-ink); }
+.map-legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1.3rem; margin: 0.8rem 0; font-size: 0.88rem; color: var(--soft); }
+.map-legend li { display: flex; align-items: center; gap: 0.45rem; }
+.map-legend i { width: 20px; height: 14px; flex-shrink: 0; border-radius: 4px; border: 1.5px solid #a9a798; background: var(--card); }
+.map-legend .start { border: 3px solid var(--ink); }
+.map-legend .frozen { border: 2px solid var(--gold); background: linear-gradient(var(--gold-wash) 50%, var(--gold) 50%); }
+.map-legend .exit { border: 1.5px dashed var(--bad); background: var(--bad-wash); }
+.map-list { margin-top: 0.7rem; }
+.map-list summary { cursor: pointer; color: var(--link); width: fit-content; }
+.map-list th, .map-list td { white-space: nowrap; }
+.map-list tr:target { background: var(--gold-wash); }
+
+/* Steps */
+.step-filter { flex-wrap: wrap; margin-bottom: 1rem; }
+.step.unsure > div::before { border-color: var(--gold); }
+.step.kind-decision.unsure > div::before { background: var(--ink); border-color: var(--gold); }
+.step.failed > div::before { background: var(--bad); }
+.learned { background: var(--good-wash); border-radius: 6px; padding: 0.35rem 0.6rem; margin-top: 0.4rem; }
+.wrong { margin-top: 0.6rem; }
+.correction {
+  display: grid; gap: 0.5rem; justify-items: start; margin-top: 0.6rem; padding: 0.7rem 0.9rem;
+  border: 1px solid var(--line); border-left: 4px solid var(--bad); border-radius: 8px;
+}
+.correction label { display: grid; gap: 0.25rem; width: 100%; }
+.correction .written { margin: 0; }
+.correction .chips { margin-top: 0; }
+.who-sees { margin-bottom: 0.7rem; }

@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
-import { type DocumentText, useApi } from "./api";
+import { type DocumentText, useApi, withParams } from "./api";
 import { Loaded } from "./parts";
-import { BANKS, date } from "./words";
+import { BANKS, date, dateAndTime } from "./words";
 
-/** A bank document next to the page that used it. */
-export function DocumentDrawer({ id, close }: { id: string; close: () => void }) {
-  const document = useApi<DocumentText>(`/documents/${id}`);
+/** A bank document next to the page that used it. With a run, also whether it was withdrawn there. */
+export function DocumentDrawer({ id, run, close }: { id: string; run?: string; close: () => void }) {
+  const document = useApi<DocumentText>(withParams(`/documents/${id}`, { run }));
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     dialog.current?.showModal();
@@ -30,6 +30,9 @@ export function DocumentDrawer({ id, close }: { id: string; close: () => void })
               <p className="soft">
                 {BANKS[item.issuer] ?? item.issuer}, {item.document_id}. Valid from {date(item.effective)}.
               </p>
+              {item.withdrawn_at && (
+                <p className="banner">This document was withdrawn on {dateAndTime(item.withdrawn_at)}. It counts no more.</p>
+              )}
               {item.has_pdf && (
                 <a href={`/api/documents/${item.id}/pdf`} target="_blank" rel="noreferrer">
                   Open the original PDF
