@@ -24,11 +24,15 @@ def database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     server.cleanup()
 
 
+EMPTY_THE_TABLES = text("truncate users, runs, heartbeats, documents cascade")
+
+
 @pytest.fixture
 def db(database: str) -> Iterator[Connection]:
-    """A connection whose changes are undone after the test."""
+    """A connection to empty tables. Its changes are undone after the test."""
     engine = create_engine(database)
     with engine.connect() as connection:
+        connection.execute(EMPTY_THE_TABLES)
         yield connection
         connection.rollback()
     engine.dispose()
@@ -55,7 +59,7 @@ def client(running_app: TestClient, database: str) -> TestClient:
 
     engine = create_engine(database)
     with engine.begin() as connection:
-        connection.execute(text("truncate users, runs, heartbeats, documents cascade"))
+        connection.execute(EMPTY_THE_TABLES)
         connection.execute(text("update banks set portal_status = 'NONE', portal_status_at = null"))
     engine.dispose()
     auth.wrong_sign_ins.reset()
