@@ -13,7 +13,16 @@ from typing import Any
 import httpx
 
 from app.city.errors import CityError, DidNotHappen, MaybeHappened
-from app.city.models import Account, AccountTransfer, Action, CityRun, Freeze, Started, Transfer
+from app.city.models import (
+    Account,
+    AccountTransfer,
+    Action,
+    BankDocument,
+    CityRun,
+    Freeze,
+    Started,
+    Transfer,
+)
 from app.config import get_settings
 
 # The city allows 10 a second for each run. The rest is room for its clock and ours.
@@ -21,6 +30,7 @@ REQUESTS_PER_SECOND = 8
 WAIT_BEFORE_READING_AGAIN = (0.5, 1, 2)
 WAIT_AFTER_SLOW_DOWN = 1
 MOST_SLOW_DOWNS = 5
+DOCUMENTS_PER_PAGE = 50  # the most that the city allows
 
 
 class Pace:
@@ -48,13 +58,58 @@ def new_connection(transport: httpx.AsyncBaseTransport | None = None) -> httpx.A
     )
 
 
-class CityClient:
+class _City:
+    """One part of the city. Sends requests slowly enough and sorts the errors."""
+
+    def __init__(self, connection: httpx.AsyncClient, path: str) -> None:
+        self._connection = connection
+        self._path = path
+        self._pace = Pace()
+
+    async def download(self, url: str) -> bytes:
+        """A PDF, from the `url` of its attachment."""
+        return (await self._read_raw(url, {})).content
+
+    async def _read(self, path: str, **query: Any) -> dict[str, Any]:
+        return (await self._read_raw(path, query)).json()
+
+    async def _read_raw(self, path: str, query: dict[str, Any]) -> httpx.Response:
+        for wait in WAIT_BEFORE_READING_AGAIN:
+            try:
+                return await self._request("GET", path, params=query)
+            except (DidNotHappen, MaybeHappened):
+                await asyncio.sleep(wait)
+        return await self._request("GET", path, params=query)
+
+    async def _send(
+        self, path: str, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        return (await self._request("POST", path, json=body, headers=headers)).json()
+
+    async def _request(self, method: str, path: str, **options: Any) -> httpx.Response:
+        # The city's own links, such as the url of a file, are complete paths.
+        url = path if path.startswith("/v1/") else self._path + path
+        for _ in range(MOST_SLOW_DOWNS):
+            await self._pace.wait()
+            try:
+                response = await self._connection.request(method, url, **options)
+            except httpx.ConnectError as error:
+                raise DidNotHappen(0, "NO_CONNECTION", "The city can't be reached.") from error
+            except httpx.TransportError as error:
+                raise MaybeHappened(0, "NO_ANSWER", type(error).__name__) from error
+            if response.status_code != 429:
+                break
+            await asyncio.sleep(WAIT_AFTER_SLOW_DOWN)
+        if response.is_success:
+            return response
+        raise _error_of(response)
+
+
+class CityClient(_City):
     """One run of the city."""
 
     def __init__(self, connection: httpx.AsyncClient, city_run_id: str) -> None:
-        self._connection = connection
-        self._run = f"/v1/runs/{city_run_id}"
-        self._pace = Pace()
+        super().__init__(connection, f"/v1/runs/{city_run_id}")
 
     # Reading
 
@@ -121,37 +176,20 @@ class CityClient:
         }
         await self._send(f"/cases/{case_id}/close", body)
 
-    async def _read(self, path: str, **query: Any) -> dict[str, Any]:
-        return (await self._read_raw(path, query)).json()
 
-    async def _read_raw(self, path: str, query: dict[str, Any]) -> httpx.Response:
-        for wait in WAIT_BEFORE_READING_AGAIN:
-            try:
-                return await self._request("GET", path, params=query)
-            except (DidNotHappen, MaybeHappened):
-                await asyncio.sleep(wait)
-        return await self._request("GET", path, params=query)
+class CityLibrary(_City):
+    """The bank documents in force before a run. Reading them needs no run."""
 
-    async def _send(
-        self, path: str, body: dict[str, Any], headers: dict[str, str] | None = None
-    ) -> dict[str, Any]:
-        return (await self._request("POST", path, json=body, headers=headers)).json()
+    def __init__(self, connection: httpx.AsyncClient) -> None:
+        super().__init__(connection, "/v1/documents")
 
-    async def _request(self, method: str, path: str, **options: Any) -> httpx.Response:
-        for _ in range(MOST_SLOW_DOWNS):
-            await self._pace.wait()
-            try:
-                response = await self._connection.request(method, self._run + path, **options)
-            except httpx.ConnectError as error:
-                raise DidNotHappen(0, "NO_CONNECTION", "The city can't be reached.") from error
-            except httpx.TransportError as error:
-                raise MaybeHappened(0, "NO_ANSWER", type(error).__name__) from error
-            if response.status_code != 429:
-                break
-            await asyncio.sleep(WAIT_AFTER_SLOW_DOWN)
-        if response.is_success:
-            return response
-        raise _error_of(response)
+    async def documents(self) -> list[BankDocument]:
+        found: list[BankDocument] = []
+        while True:
+            page = await self._read("", limit=DOCUMENTS_PER_PAGE, offset=len(found))
+            found += [BankDocument.model_validate(document) for document in page["documents"]]
+            if page["next"] is None or not page["documents"]:
+                return found
 
 
 def _error_of(response: httpx.Response) -> CityError:

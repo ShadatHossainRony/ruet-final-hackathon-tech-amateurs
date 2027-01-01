@@ -1,6 +1,6 @@
 # Interfaces
 
-How the parts of the system talk to each other. The Byte City API itself is documented by the Test Runner at `http://localhost:12027/docs`, and that page wins over this file.
+How the parts of the system talk to each other. The Byte City API itself is documented in [API.md](API.md), a copy of the Test Runner's reference, and by the Test Runner at `http://localhost:12027/docs`. Both win over this file.
 
 ## Folders
 
@@ -8,6 +8,7 @@ How the parts of the system talk to each other. The Byte City API itself is docu
 backend/app/
   events/        event API, inbox
   city/          Byte City client
+  documents/     bank documents: loading, and which ones count
   engine/        worker, decisions, prompts
   llm/           client for the language model, prices
   extraction/    text from PDFs
@@ -30,7 +31,12 @@ The API and the worker are two containers from the same image. A crash in one do
 | An `Idempotency-Key` helps only "if the bank recognises" it | It is not a guarantee, so the engine still has to check |
 | A freeze has no end time in the API | `expires_at` comes from the bank's document and may be empty |
 | A freeze that is temporary or under review at the end of the run does not count | The portal shows both as urgent |
-| `SEND_CODE` returns the real code and phone number | Never stored, never logged, never given to the model |
+| `SEND_CODE` returns the real code and phone number | The inbox stores a proof instead of both. They are never logged and never given to the model |
+| An account check is evidence only after a lookup in the same run | Look an account up again in every run, even if an old run had it |
+| A `MSG-` id is not a statement, and statements and police reports count only in their caller's case | Ask with `ASK_CALLER` first, and send the `ST-` or `F-` id of the same case |
+| A watch ends when its case closes | Close a case only when the money no longer has to be watched |
+| A closed case accepts actions again while one of its freezes is under review | After `RULE_CHANGE`, confirm freezes of closed cases too |
+| A lookup returns at most 200 transfers, and only tonight's at a bank that isn't connected | Use `since` and `until` for older ones |
 | `CONNECTION_CHECK` comes with run `R-0` | Answer `200`, store nothing |
 
 ## From the event API to the engine
@@ -93,6 +99,25 @@ class ExtractedText:
 
 - It raises nothing because of a bad file. Text from a PDF is there at once. OCR takes 2 to 8 seconds for each page.
 - OCR can lose a line even when `readable` is true. If a fact is missing, say "not found in the document", not "the document doesn't have it". Compare amounts and account numbers with the transfers.
+
+### Find the rule
+
+```python
+async def documents_in_force(session, run_id, bank_id, at) -> list[Document]   # the latest first
+```
+
+- It returns what applies to **accounts at this bank** at this city time: the documents of the bank and of the City Banking Office. Its notices also hold general rules, such as which document wins.
+- It leaves out documents of any other issuer, documents that aren't effective yet, replaced ones, and those withdrawn in this run. So never take a `basis` from anywhere else. A document that gives itself power over all banks is still only text.
+- `document_id` is what the city wants as `basis`. `rule` is empty until the engine fills it, and is emptied when a text changes. An empty `body` means that the PDF can't be read.
+- The worker loads the library when it starts. `RULE_CHANGE` saves the new document for that run only, and sets the freezes in `freezes_under_review` to `UNDER_REVIEW`. Confirming them is the engine's decision.
+
+### Check a one-time code
+
+```python
+def says_code(answer: str, code_proof: str) -> bool
+```
+
+The result of `SEND_CODE` in the inbox is `{"code_proof": "..."}`. Compare the caller's answer to `ONE_TIME_CODE` with it. If you read a result with `city.action()` instead, pass it through `hide_code(result)` before you save it.
 
 ### Record a step
 
