@@ -21,7 +21,7 @@ flowchart LR
     end
 
     puku["Puku"]
-    gemini["Gemini<br/>backup"]
+    openai["OpenAI<br/>backup"]
 
     city -- "events" --> caddy
     people --> caddy
@@ -32,7 +32,7 @@ flowchart LR
     worker -- "look up, ask, freeze, close" --> city
     worker --> gate
     gate --> puku
-    gate -.-> gemini
+    gate -.-> openai
 ```
 
 Two ideas hold it together:
