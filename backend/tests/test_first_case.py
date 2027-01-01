@@ -73,6 +73,15 @@ class City:
                     return 409, {"error": "CASE_CLOSED"}
                 self.cases[id_]["closed_at"] = AT
                 self.closed.append(body | {"case": id_})
+            case ["GET", "accounts", id_]:
+                return 200, {"account_id": id_, "bank": "NEON", "view": "LIMITED",
+                             "type": "PERSONAL", "opened": "2024-01-01", "monthly": []}  # fmt: skip
+            case ["POST", "cases", id_, "actions"]:
+                assert id_ in self.cases
+                return 202, {"action_id": f"A-{uuid.uuid4()}", "ready_at": MESSAGE["at"]}
+            case ["GET", "actions", id_]:
+                return 200, {"action_id": id_, "case_id": "K-1", "type": "ASK_CALLER",
+                             "ready_at": AT, "result": None}  # fmt: skip
             case ["POST", "banks", *_]:
                 pass
             case _:
@@ -157,7 +166,8 @@ def test_a_theft_gets_a_case_with_its_steps(city, model, work, sql) -> None:
     assert sql("select bank_id, role from case_banks order by 1") == [
         ("BCB", "VICTIM"), ("NEON", "HOLDER")
     ]  # fmt: skip
-    assert sql("select kind from case_steps order by id") == [("MESSAGE",), ("LOOKUP",)]
+    steps = sql("select kind from case_steps order by id")
+    assert steps[:3] == [("MESSAGE",), ("LOOKUP",), ("QUESTION",)]
     assert sql("select ref, stolen from case_transfers") == [("TX-1", 20_400)]
     assert city.replies == [] and city.closed == []
 
@@ -238,7 +248,7 @@ def test_every_case_is_closed_before_the_end(city, model, work, near_the_end, sq
     work(joined(), STARTED, message())
     near_the_end()
     work()
-    assert [(c["outcome"], c["evidence"]) for c in city.closed] == [("LOST", ["TX-1"])]
+    assert [(c["outcome"], c["evidence"]) for c in city.closed] == [("LOST", ["TX-1", "NB-2000"])]
     assert "20,400" in city.closed[0]["message_to_caller"]
     assert sql("select status, outcome from cases") == [("CLOSED", "LOST")]
     assert sql("select count(*) from case_steps where kind = 'CLOSE'") == [(1,)]

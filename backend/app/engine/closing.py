@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.city.errors import CityError, MaybeHappened
-from app.db.models import Case, CaseTransfer, Evidence, Freeze, Message
+from app.db.models import Case, CaseStep, CaseTransfer, Evidence, Freeze, Message
 from app.db.session import new_session
 from app.engine import words
 from app.engine.context import RunContext
@@ -28,7 +28,16 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
                 Freeze.case_id == case_id, Freeze.kind == "PERMANENT", Freeze.status == "ACTIVE"
             )
         )
+        last = await db.scalar(
+            select(CaseStep)
+            .where(CaseStep.case_id == case_id, CaseStep.kind == "DECISION")
+            .order_by(CaseStep.id.desc())
+            .limit(1)
+        )
     frozen = int(frozen)
+    if not frozen and last and last.detail["decision"] == "NO_FREEZE":
+        await _reject(run, case, last, language, is_theirs)
+        return
     about_the_money = _about_the_money(case.stolen_amount, frozen)
     await close(
         run,
@@ -39,6 +48,32 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
         report=_report(case, frozen),
         reason=f"{taka(frozen)} of {taka(case.stolen_amount or 0)} is frozen for good.",
     )
+
+
+async def _reject(
+    run: RunContext, case: Case, decision: CaseStep, language: str, is_theirs: bool
+) -> None:
+    await close(
+        run,
+        case,
+        outcome="REJECTED",
+        say=NOT_A_THEFT if is_theirs else words.REPORT_RECEIVED,
+        language=language,
+        report=f"{case.summary} Nothing was frozen. {decision.reason}",
+        reason=decision.reason or "The records don't show a theft.",
+        uncertainty=decision.uncertainty,
+    )
+
+
+NOT_A_THEFT = Say(
+    facts=[],
+    bn="ব্যাংকের রেকর্ড দেখে আমরা চুরির যথেষ্ট প্রমাণ পাইনি, তাই কারও টাকা আটকাইনি। নতুন তথ্য বা কাগজ "
+    "থাকলে আপনার ব্যাংকে জানান।",
+    banglish="Bank er record dekhe amra churir jothesto proman paini, tai karo taka atkaini. Notun "
+    "tothyo ba kagoj thakle apnar bank ke janan.",
+    en="The bank's records don't show enough signs of a theft, so we have not frozen anybody's "
+    "money. If you have new information or papers, please tell your bank.",
+)
 
 
 async def close_complaint(run: RunContext, case_id: uuid.UUID) -> None:

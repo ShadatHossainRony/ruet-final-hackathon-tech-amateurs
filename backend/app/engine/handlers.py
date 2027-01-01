@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import File, InboxEvent, Message, Run, RunBank
 from app.documents.rules import save_rule_change
+from app.engine.actions import save_result
 from app.engine.context import RunContext
 
 log = logging.getLogger(__name__)
@@ -101,10 +102,15 @@ async def rule_change(db: AsyncSession, run: RunContext, event: InboxEvent) -> N
     await save_rule_change(db, run.city, event)
 
 
+async def action_result(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
+    await save_result(db, run, event.payload["action_id"], event.payload["result"], event.city_at)
+
+
 HANDLERS: dict[str, Handler] = {
     "BANK_JOINED": bank_joined,
     "RUN_STARTED": run_started,
     "RUN_ENDED": run_ended,
     "MESSAGE": message,
+    "ACTION_RESULT": action_result,
     "RULE_CHANGE": rule_change,
 }
