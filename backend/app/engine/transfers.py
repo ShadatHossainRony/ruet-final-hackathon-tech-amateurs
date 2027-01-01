@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import combinations
 
 from app.city.errors import CityError
 from app.city.models import AccountTransfer, Transfer
@@ -11,11 +12,17 @@ from app.engine.understanding import Understanding
 
 # Marks the transfer that the caller reported, among all transfers of a case.
 REPORTED = "REPORTED"
+# And the others that took money in the same theft.
+PART = "PART"
 
 LOOK_BACK = timedelta(hours=24)
 # People round: "20 hajar" for 20,400.
 MOST_DIFFERENCE = 0.05
 MINUTES_OFF = 20
+# A thief often takes the money in several transfers, one right after the other.
+TOGETHER = timedelta(minutes=30)
+LEAST_OF_A_PART = 500
+MOST_PARTS = 10
 NOT_THEIRS = "The money left an account that isn't the caller's, so we tell them nothing about it."
 
 
@@ -71,7 +78,73 @@ async def _search(
             "The caller named no transfer. Only this one of the last 24 hours fits what they said.",
             "We chose the transfer by what the caller said about it.",
         )
+    if not fitting and claims.amount_taka and not receivers:
+        largest = await _search_parts(run, accounts, claims.amount_taka, since)
+        if largest:
+            return Found(
+                await look_up(run, largest.ref),
+                "The caller named no transfer. This is the largest of several that were made "
+                "shortly after each other, and together they are what the caller speaks of.",
+                "We chose the transfers by what the caller said about them.",
+            )
     return Found(None, f"{len(fitting)} transfers of the last 24 hours fit what the caller said.")
+
+
+async def _search_parts(
+    run: RunContext, accounts: list[str], amount: int, since: datetime
+) -> AccountTransfer | None:
+    """The largest transfer of the only group that makes up this amount."""
+    groups = {}
+    for account_id in accounts:
+        history = await run.city.transfers(account_id)
+        for transfer in history:
+            if transfer.at < since or not _can_be_a_part(transfer, history):
+                continue
+            if others := parts_of(transfer, history, amount):
+                group = [transfer, *others]
+                groups[frozenset(t.ref for t in group)] = max(group, key=lambda t: t.amount)
+    return next(iter(groups.values())) if len(groups) == 1 else None
+
+
+async def find_parts(run: RunContext, reported: Transfer, amount: int) -> list[Transfer]:
+    """The transfers that make up this amount, together with the reported one."""
+    history = await run.city.transfers(reported.from_account)
+    parts = parts_of(reported, history, amount)
+    return [found for part in parts if (found := await look_up(run, part.ref))]
+
+
+def parts_of(
+    first: Transfer | AccountTransfer, history: list[AccountTransfer], amount: int
+) -> list[AccountTransfer]:
+    """Only payments to new receivers, and only if the sum is what the caller says."""
+    near = [
+        transfer
+        for transfer in history
+        if transfer.ref != first.ref
+        and abs(transfer.at - first.at) <= TOGETHER
+        and _can_be_a_part(transfer, history)
+    ]
+    near = sorted(near, key=lambda transfer: abs(transfer.at - first.at))[:MOST_PARTS]
+
+    def missing(parts: tuple[AccountTransfer, ...]) -> int:
+        return abs(amount - first.amount - sum(part.amount for part in parts))
+
+    groups = [group for n in range(1, len(near) + 1) for group in combinations(near, n)]
+    best = min(groups, key=missing, default=())
+    return list(best) if best and missing(best) <= amount * MOST_DIFFERENCE else []
+
+
+def _can_be_a_part(transfer: AccountTransfer, history: list[AccountTransfer]) -> bool:
+    if transfer.dir != "OUT" or transfer.amount < LEAST_OF_A_PART or transfer.dealt_before:
+        return False
+    if "CASH" in (transfer.other, transfer.other_bank):
+        return False
+    return transfer.other is None or not any(
+        earlier.dir == "OUT"
+        and earlier.other == transfer.other
+        and earlier.at < transfer.at - TOGETHER
+        for earlier in history
+    )
 
 
 def _fits(transfer: AccountTransfer, amount: int | None, receivers: set[str]) -> bool:

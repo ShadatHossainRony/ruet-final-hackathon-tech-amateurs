@@ -150,7 +150,7 @@ def test_police_reports_are_compared_with_the_record(text, fits) -> None:
     from app.city.models import Transfer
     from app.engine.answers import find_mismatch
 
-    assert (find_mismatch(text, Transfer.model_validate(TRANSFER)) is None) == fits
+    assert (find_mismatch(text, [Transfer.model_validate(TRANSFER)]) is None) == fits
 
 
 @pytest.mark.parametrize(

@@ -317,6 +317,59 @@ def test_a_freeze_that_starts_later_still_counts(city, model, work, bank_rule, s
     assert [closed["outcome"] for closed in city.closed] == ["RECOVERED"]
 
 
+def part(ref: str, minute: int, amount: int, to: str, **changes) -> dict:
+    return TRANSFER | {"ref": ref, "at": f"2027-01-01T22:{minute}:00+06:00", "amount": amount,
+                       "to_account": to} | changes  # fmt: skip
+
+
+@pytest.fixture
+def split_theft(city, model):
+    """60,400 Tk left in three transfers. The caller names the first, or none."""
+    city.transfers = [
+        TRANSFER,
+        part("TX-2", 42, 22_000, "NB-3000"),
+        part("TX-3", 43, 18_000, "NB-4000"),
+        part("TX-4", 44, 700, "NB-5000"),  # a usual payment, to somebody the caller knows
+        part("TX-0", 41, 900, "NB-5000", at="2026-12-01T12:00:00+06:00"),
+    ]
+    for id_ in ("NB-3000", "NB-4000", "NB-5000"):
+        city.accounts[id_] = city.accounts["NB-2000"] | {"account_id": id_, "balance": 30_000}
+    city.accounts["BC-1000"] = city.accounts["NB-2000"] | {"account_id": "BC-1000"}
+    model.claims = model.claims | {"amount_taka": 60_000}
+
+
+@pytest.mark.parametrize("ref", ["TX-1", None])
+def test_all_transfers_of_one_theft_are_frozen(
+    city, model, work, bank_rule, split_theft, sql, ref
+) -> None:
+    bank_rule("X-1", rule())
+    city.results = {"REQUEST_FREEZE": [FROZEN | {"freeze_id": f"FZ-{n}"} for n in (1, 2, 3)]}
+    work(joined(), STARTED, message(transfer_ref=ref), rounds=7)
+    asked = {r["account_id"]: (r["amount"], r["evidence"]) for r in city.requests("REQUEST_FREEZE")}
+    assert asked == {"NB-2000": (20_400, ["TX-1"]), "NB-3000": (22_000, ["TX-2"]),
+                     "NB-4000": (18_000, ["TX-3"])}  # fmt: skip
+    assert sql("select stolen_amount from cases") == [(60_400,)]
+    assert [closed["outcome"] for closed in city.closed] == ["RECOVERED"]
+
+
+def test_other_payments_stay_out_when_the_sum_does_not_fit(
+    city, model, work, bank_rule, split_theft, sql
+) -> None:
+    bank_rule("X-1", rule())
+    model.claims = model.claims | {"amount_taka": 50_000}
+    work(joined(), STARTED, message())
+    assert [r["account_id"] for r in city.requests("REQUEST_FREEZE")] == ["NB-2000"]
+    assert sql("select stolen_amount from cases") == [(20_400,)]
+
+
+def test_a_message_about_another_part_joins_the_case(
+    city, model, work, bank_rule, split_theft, sql
+) -> None:
+    work(joined(), STARTED, message())
+    work(message(7, transfer_ref="TX-2"))
+    assert city.cases["K-1"]["message_ids"] == ["MSG-6", "MSG-7"] and len(city.cases) == 1
+
+
 def test_only_what_is_left_is_frozen(city, model, work, bank_rule) -> None:
     bank_rule("X-1", rule())
     city.transfers.append(TRANSFER | {"ref": "TX-2", "at": "2027-01-01T22:45:00+06:00",

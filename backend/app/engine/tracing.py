@@ -103,20 +103,24 @@ def follow(
     return Flow(left, moved)
 
 
-async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Trail:
-    """`stops_at` says whether the money stops at a place, such as an honest shop."""
-    found = {reported.ref: (reported, reported.amount)}
+async def trace(run: RunContext, case: Case, taken: list[Transfer], stops_at) -> Trail:
+    """`taken` are the transfers from the caller's account.
+
+    `stops_at` says whether the money stops at a place, such as an honest shop.
+    """
+    found = {transfer.ref: (transfer, transfer.amount) for transfer in taken}
+    since = min(transfer.at for transfer in taken)
     places: dict[str, Place] = {}
-    waiting = [reported.to_account]
+    waiting = [transfer.to_account for transfer in taken]
     lookups = 0
     while waiting and lookups < MOST_LOOKUPS:
         account_id = waiting.pop(0)
-        if account_id in (CASH, UNKNOWN, reported.from_account):
+        if account_id in (CASH, UNKNOWN, taken[0].from_account):
             continue
         place = places.get(account_id)
         if place is None:
             lookups += 1
-            place = await _visit(run, case, account_id, reported.at)
+            place = await _visit(run, case, account_id, since)
             places[account_id] = place
         place.arrivals = {
             ref: Arrival(ref, transfer.at, stolen)

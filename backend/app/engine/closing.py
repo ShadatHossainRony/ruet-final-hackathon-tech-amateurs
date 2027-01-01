@@ -11,7 +11,7 @@ from app.db.session import new_session
 from app.engine import words
 from app.engine.answers import everything_said, first_message
 from app.engine.context import RunContext
-from app.engine.transfers import MOST_DIFFERENCE, REPORTED
+from app.engine.transfers import MOST_DIFFERENCE, PART, REPORTED
 from app.engine.words import Say, taka
 from app.records.steps import add_step
 
@@ -269,7 +269,7 @@ async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
                 Case.kind == "THEFT",
                 Case.opened_at < case.opened_at,
                 Evidence.evidence_id == ref,
-                Evidence.info == REPORTED,
+                Evidence.info.in_((REPORTED, PART)),
             )
             .order_by(Case.opened_at)
             .limit(1)

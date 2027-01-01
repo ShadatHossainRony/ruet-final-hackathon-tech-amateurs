@@ -179,7 +179,7 @@ async def _download_files(run: RunContext, case_id: uuid.UUID) -> None:
             )
 
 
-async def check_police_reports(case_id: uuid.UUID, reported: Transfer) -> None:
+async def check_police_reports(case_id: uuid.UUID, stolen: list[Transfer]) -> None:
     """A report counts only if it is about this theft. Banks compare it with their records."""
     async with new_session() as db:
         reports = list(
@@ -193,7 +193,7 @@ async def check_police_reports(case_id: uuid.UUID, reported: Transfer) -> None:
             )
         )
     for report in reports:
-        problem = find_mismatch(report.body or "", reported)
+        problem = find_mismatch(report.body or "", stolen)
         async with new_session.begin() as db:
             await db.execute(
                 update(Evidence)
@@ -214,16 +214,18 @@ async def check_police_reports(case_id: uuid.UUID, reported: Transfer) -> None:
             )
 
 
-def find_mismatch(text: str, reported: Transfer) -> str | None:
+def find_mismatch(text: str, stolen: list[Transfer]) -> str | None:
+    """A report may name one of the transfers, or all of the money."""
     if not text:
         return None
     plain = "".join(str(unicodedata.digit(c)) if c.isdigit() else c for c in text)
     refs = {ref.upper() for ref in re.findall(r"\bTX-\d+", plain, re.IGNORECASE)}
-    if refs and reported.ref not in refs:
-        return f"It names another transfer than {reported.ref}."
+    ours = {transfer.ref for transfer in stolen}
+    if refs and not refs & ours:
+        return f"It names another transfer than {', '.join(sorted(ours))}."
     amounts = {int(number.replace(",", "")) for number in re.findall(r"\d[\d,]*", plain)}
-    if reported.amount not in amounts:
-        return f"It doesn't name the amount of {reported.ref}."
+    if not amounts & {sum(t.amount for t in stolen), *(t.amount for t in stolen)}:
+        return f"It doesn't name the amount of {', '.join(sorted(ours))}."
     return None
 
 

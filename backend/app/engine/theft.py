@@ -47,7 +47,7 @@ from app.engine.judgement import (
     signs_of_claim,
 )
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
-from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
+from app.engine.transfers import MOST_DIFFERENCE, PART, REPORTED, find_parts, find_transfer
 from app.engine.words import taka
 from app.records.corrections import find_corrections, save_correction_use
 from app.records.steps import add_step
@@ -91,11 +91,12 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
         return False
     if await close_if_followed(run, case, reported.ref):
         return False
-    await check_police_reports(case.id, reported)
+    taken = [reported, *await _other_parts(run, case, reported)]
+    await check_police_reports(case.id, taken)
     now = run.clock.now()
-    trail = await trace(run, case, reported, lambda place: bool(honest_signs(place, now)))
+    trail = await trace(run, case, taken, lambda place: bool(honest_signs(place, now)))
     await _save_trail(run, case, trail)
-    judgement = await _decide(run, case, reported, trail)
+    judgement = await _decide(run, case, taken, trail)
     if judgement and judgement.decision != "NO_FREEZE":
         await _watch(run, case, trail)
     if judgement and judgement.decision == "FREEZE":
@@ -155,16 +156,70 @@ async def _find_missing_transfer(run: RunContext, case: Case) -> Transfer | None
     async with new_session.begin() as db:
         await save_reported_transfer(db, run, case.id, found.transfer)
         await add_lookup_step(db, run, case.id, found)
-        case.stolen_amount = found.transfer.amount
-        case.summary = (
-            f"A customer of {message.bank_id} reports a theft of {taka(found.transfer.amount)}."
-        )
-        await db.execute(
-            update(Case)
-            .where(Case.id == case.id)
-            .values(stolen_amount=case.stolen_amount, summary=case.summary)
-        )
+        await _set_amount(db, case, message.bank_id, found.transfer.amount)
     return found.transfer
+
+
+async def _set_amount(db, case: Case, bank_id: str, amount: int) -> None:
+    case.stolen_amount = amount
+    case.summary = f"A customer of {bank_id} reports a theft of {taka(amount)}."
+    await db.execute(
+        update(Case)
+        .where(Case.id == case.id)
+        .values(stolen_amount=case.stolen_amount, summary=case.summary)
+    )
+
+
+async def _other_parts(run: RunContext, case: Case, reported: Transfer) -> list[Transfer]:
+    """When the caller lost more than the reported transfer, we look for the rest."""
+    known = await _saved_parts(run, case.id)
+    said = await everything_said(case.id)
+    if known or (said.amount_taka or 0) <= reported.amount * (1 + MOST_DIFFERENCE):
+        return known
+    parts = await find_parts(run, reported, said.amount_taka)
+    async with run.grouping, new_session.begin() as db:
+        followed = set(
+            await db.scalars(
+                select(Evidence.evidence_id).where(
+                    Evidence.run_id == run.run_id,
+                    Evidence.case_id != case.id,
+                    Evidence.info.in_((REPORTED, PART)),
+                )
+            )
+        )
+        parts = [part for part in parts if part.ref not in followed]
+        if not parts:
+            return []
+        for part in parts:
+            await save_reported_transfer(db, run, case.id, part, PART)
+            await add_step(
+                db,
+                case.id,
+                "LOOKUP",
+                f"{part.ref}: {taka(part.amount)} went from {part.from_account} "
+                f"to {part.to_account}",
+                city_at=run.clock.now(),
+                reason=f"It was made shortly before or after {reported.ref}, to a new receiver. "
+                f"Together the transfers are the {taka(said.amount_taka)} the caller speaks of.",
+                uncertainty="The caller didn't name this transfer.",
+                evidence_ids=[part.ref],
+            )
+        message = await first_message(db, case.id)
+        total = reported.amount + sum(part.amount for part in parts)
+        await _set_amount(db, case, message.bank_id, total)
+    return parts
+
+
+async def _saved_parts(run: RunContext, case_id: uuid.UUID) -> list[Transfer]:
+    async with new_session() as db:
+        refs = list(
+            await db.scalars(
+                select(Evidence.evidence_id)
+                .where(Evidence.case_id == case_id, Evidence.info == PART)
+                .order_by(Evidence.city_at, Evidence.evidence_id)
+            )
+        )
+    return [await run.city.transfer(ref) for ref in refs]
 
 
 # The money
@@ -284,13 +339,15 @@ async def _watch(run: RunContext, case: Case, trail: Trail) -> None:
 
 
 async def _decide(
-    run: RunContext, case: Case, reported: Transfer, trail: Trail
+    run: RunContext, case: Case, taken: list[Transfer], trail: Trail
 ) -> Judgement | None:
-    first = next((p for p in trail.places if p.account.account_id == reported.to_account), None)
+    places = {place.account.account_id: place for place in trail.places}
+    reported = next((transfer for transfer in taken if transfer.to_account in places), taken[0])
+    first = places.get(reported.to_account)
     if first is None:
         return None  # taken out as cash at once
     now = run.clock.now()
-    claim = await _claim(case.id, reported)
+    claim = await _claim(case.id, sum(transfer.amount for transfer in taken))
     signs = [
         *signs_of_claim(claim, await _earlier_payments(run, reported)),
         *signs_of_account(first, now),
@@ -314,7 +371,7 @@ async def _find_correction(case_id: uuid.UUID, alike: dict[str, Any]) -> Correct
         return next(iter(await find_corrections(db, banks, alike)), None)
 
 
-async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
+async def _claim(case_id: uuid.UUID, stolen: int) -> Claim:
     async with new_session() as db:
         steps = await db.execute(
             select(CaseStep.kind, CaseStep.detail)
@@ -333,8 +390,7 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
         story=later[-1]["story"] if later else first["story"],
         has_statement=bool(later),
         contradicts_itself=bool(later) and later[-1]["contradicts_itself"],
-        agrees_with_record=bool(amount)
-        and abs(amount - reported.amount) <= reported.amount * MOST_DIFFERENCE,
+        agrees_with_record=bool(amount) and abs(amount - stolen) <= stolen * MOST_DIFFERENCE,
     )
 
 
@@ -585,7 +641,7 @@ async def confirm_again(run: RunContext, case: Case) -> None:
     await read_answers(run, case.id)
     reported = await reported_transfer(run, case.id)
     if reported:
-        await check_police_reports(case.id, reported)
+        await check_police_reports(case.id, [reported, *await _saved_parts(run, case.id)])
     await keep_freezes(run, case)
 
 

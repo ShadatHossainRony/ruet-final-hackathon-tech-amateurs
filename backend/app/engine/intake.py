@@ -13,7 +13,7 @@ from app.db.session import new_session
 from app.engine import words
 from app.engine.context import RunContext
 from app.engine.questions import answer_question
-from app.engine.transfers import REPORTED, Found, find_transfer
+from app.engine.transfers import PART, REPORTED, Found, find_transfer
 from app.engine.understanding import Understanding, understand
 from app.engine.words import Say, taka
 from app.records.steps import add_step
@@ -110,7 +110,7 @@ async def _add_to_case(
                     Case.kind == "THEFT",
                     Case.status != "CLOSED",
                     Evidence.evidence_id == found.transfer.ref,
-                    Evidence.info == REPORTED,
+                    Evidence.info.in_((REPORTED, PART)),
                 )
             )
         is_new = case is None
@@ -187,7 +187,11 @@ async def _connect(
 
 
 async def save_reported_transfer(
-    db: AsyncSession, run: RunContext, case_id: uuid.UUID, transfer: Transfer
+    db: AsyncSession,
+    run: RunContext,
+    case_id: uuid.UUID,
+    transfer: Transfer,
+    info: str = REPORTED,
 ) -> None:
     await _add_bank(db, case_id, transfer.from_bank, "VICTIM")
     if transfer.to_bank != CASH:
@@ -198,7 +202,7 @@ async def save_reported_transfer(
             case_id=case_id,
             evidence_id=transfer.ref,
             kind="TRANSFER",
-            info=REPORTED,
+            info=info,
             city_at=transfer.at,
         )
     )
