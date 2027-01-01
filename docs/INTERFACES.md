@@ -88,6 +88,9 @@ class ExtractedText:
     readable: bool               # False: treat the file as not read, and say so
 ```
 
+- It raises nothing because of a bad file. Text from a PDF is there at once. OCR takes 2 to 8 seconds for each page.
+- OCR can lose a line even when `readable` is true. If a fact is missing, say "not found in the document", not "the document doesn't have it". Compare amounts and account numbers with the transfers.
+
 ### Record a step
 
 ```python

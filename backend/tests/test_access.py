@@ -1,8 +1,11 @@
 """Sign-up, sign-in, approval and suspension."""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from app.portal import rate_limit
 from tests.people import PASSWORD, Person, approve, sign_in, sign_up
 
 WITHOUT_APPROVAL = {
@@ -113,7 +116,9 @@ def test_wrong_sign_in_does_not_tell_what_was_wrong(client: TestClient) -> None:
     assert sign_in(client, "OFFICER@Neon-Bank.com").status_code == 200
 
 
-def test_guessing_passwords_is_slowed_down(client: TestClient) -> None:
+def test_guessing_passwords_is_slowed_down(client: TestClient, monkeypatch) -> None:
+    # The counts start again every minute, and that must not happen during this test.
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(monotonic=lambda: 90.0))
     sign_up(client, "NEON")
     answers = [
         sign_in(client, "officer@neon-bank.com", f"guess {n}").status_code for n in range(21)
