@@ -151,7 +151,7 @@ async def freeze_lapsed(db: AsyncSession, run: RunContext, event: InboxEvent) ->
             Freeze.freeze_id == payload["freeze_id"],
             Freeze.status != "LAPSED",
         )
-        .values(status="LAPSED")
+        .values(status="LAPSED", expires_at=None)
         .returning(Freeze.case_id)
     )
     if case_id is None:

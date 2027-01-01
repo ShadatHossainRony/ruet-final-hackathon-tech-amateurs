@@ -258,6 +258,48 @@ async def close_if_known(run: RunContext, case: Case) -> None:
     )
 
 
+async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
+    """Two cases about one transfer would freeze the money twice."""
+    async with new_session() as db:
+        earlier = await db.scalar(
+            select(Case)
+            .join(Evidence, Evidence.case_id == Case.id)
+            .where(
+                Case.run_id == run.run_id,
+                Case.kind == "THEFT",
+                Case.opened_at < case.opened_at,
+                Evidence.evidence_id == ref,
+                Evidence.info == REPORTED,
+            )
+            .order_by(Case.opened_at)
+            .limit(1)
+        )
+        if earlier is None:
+            return False
+        language = await _language_of(db, case.id)
+        is_theirs = await _callers_own_the_money(db, case.id)
+    await close(
+        run,
+        case,
+        outcome="DUPLICATE",
+        say=ALREADY_FOLLOWED if is_theirs else words.REPORT_RECEIVED,
+        language=language,
+        report=f"{case.summary} {earlier.city_case_id} already follows {ref}.",
+        reason=f"{earlier.city_case_id} already follows {ref}.",
+    )
+    return True
+
+
+ALREADY_FOLLOWED = Say(
+    facts=[],
+    bn="এই লেনদেনের অভিযোগ আমরা আগেই পেয়েছি এবং সেটি নিয়ে কাজ করেছি। নতুন করে কিছু করতে হবে না।",
+    banglish="Ei transaction er ovijog amra agei peyechi ar sheta niye kaj korechi. Notun kore "
+    "kichu korte hobe na.",
+    en="We already have a report about this payment and have worked on it. You don't need to do "
+    "anything more.",
+)
+
+
 async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
     """Everybody in the case gets the same message, so one stranger is enough to say less."""
     if (await everything_said(case_id)).about == "SOMEONE_ELSES_ACCOUNT":
