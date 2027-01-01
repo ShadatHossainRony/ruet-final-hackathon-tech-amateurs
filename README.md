@@ -171,6 +171,12 @@ Code: [`access.py`](backend/app/portal/access.py), [`masking.py`](backend/app/re
 
 ## Optional tasks
 
+All four are built in.
+
+![A case in the portal: the money map shows the stolen money bank by bank, what is frozen, and what left as cash](docs/images/money-map.png)
+
+*The money map of a case, with invented sample data.*
+
 | Task | How to check it |
 | --- | --- |
 | **Linked cases** | `Cases`: look for the mark `Linked with … cases`. Open one. The panel `Connected cases` names the other case and the account they share. Cases that your bank isn't part of are only counted |
