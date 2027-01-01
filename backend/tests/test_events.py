@@ -105,6 +105,13 @@ def test_connection_check_saves_nothing(send, sql) -> None:
     assert sql("select count(*) from runs") == [(0,)]
 
 
+def test_the_address_can_be_opened_in_a_browser(client: TestClient, sql) -> None:
+    response = client.get("/events", follow_redirects=False)
+    assert (response.status_code, response.json()["status"]) == (200, "ready")
+    assert client.head("/events").status_code == 200
+    assert sql("select count(*) from inbox_events") == [(0,)]
+
+
 @pytest.mark.parametrize("headers", [{}, {"authorization": "Bearer wrong"}, {"authorization": "é"}])
 def test_only_byte_city_can_send_events(client: TestClient, sql, headers: dict) -> None:
     encoded = {name: value.encode() for name, value in headers.items()}

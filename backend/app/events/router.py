@@ -51,6 +51,12 @@ async def receive_event(request: Request) -> dict[str, str]:
     return {"status": "saved" if is_new else "known"}
 
 
+@router.api_route("/events", methods=["GET", "HEAD"], include_in_schema=False)
+async def describe() -> dict[str, str]:
+    """For a person or a link checker that opens the address. It says nothing about our data."""
+    return {"status": "ready", "message": "Byte City sends its events here with POST."}
+
+
 def _check_key(request: Request) -> None:
     key = get_settings().city_key.get_secret_value()
     received = request.headers.get("authorization", "")
