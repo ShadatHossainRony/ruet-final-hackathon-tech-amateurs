@@ -135,6 +135,12 @@ create table inbox_events (
 );
 create index inbox_events_open on inbox_events (run_id, n) where status in ('NEW','WORKING');
 
+-- Written by the worker every few seconds, read by /api/health.
+create table heartbeats (
+  name    text primary key,
+  beat_at timestamptz not null
+);
+
 -- 003: bank documents
 create table documents (
   id                uuid primary key default gen_random_uuid(),
@@ -330,12 +336,10 @@ create table llm_calls (
   case_id       uuid references cases on delete cascade,
   message_id    uuid references messages on delete cascade,
   purpose       text not null,
-  provider      text not null,
   model         text not null,
   input_tokens  int,
   output_tokens int,
-  cost_usd      numeric(12,6) not null default 0,
-  cost_source   text not null check (cost_source in ('PROVIDER','ESTIMATE')),
+  cost_usd      numeric(12,6) not null default 0,  -- tokens times the listed price
   latency_ms    int not null,
   status        text not null check (status in ('OK','INVALID','TIMEOUT','ERROR')),
   created_at    timestamptz not null default now()
@@ -385,6 +389,7 @@ Every part may read. Only one part writes.
 | Engine, through `add_step` | `case_steps` |
 | Portal | `banks`, `users`, `sessions`, `notices`, `corrections` |
 | LLM client | `llm_calls` |
+| Worker | `heartbeats` |
 
 ## Decisions and what we rejected
 

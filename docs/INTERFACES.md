@@ -9,13 +9,12 @@ backend/app/
   events/        event API, inbox
   city/          Byte City client
   engine/        worker, decisions, prompts
-  llm/           client for the LLM gateway, cost records
+  llm/           OpenAI client, cost records
   extraction/    text from PDFs
   records/       add_step, masking
   portal/        routes for the front end
   db/            models, migrations
   config.py, logs.py, main.py
-llm-gateway/     small Node service in front of Puku and OpenAI
 frontend/        React
 deploy/          Compose, Caddy, scripts
 ```
@@ -60,7 +59,8 @@ class LLMResult:
 
 - It never raises for a model failure. The engine handles all four statuses.
 - It saves every attempt with its cost by itself, also the failed ones.
-- It makes at most two attempts, and both together stay within `timeout_s`. After `INVALID` it asks the same model again. After `TIMEOUT` or `ERROR` it asks the backup, OpenAI. The first attempt gets at most 60% of the time.
+- It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time.
+- It replaces phone numbers in `user` before the text leaves our server.
 - At most 3 calls run at the same time. The others wait, and the waiting counts toward `timeout_s`. We change the 3 after measuring.
 
 ### Read a PDF
@@ -112,21 +112,6 @@ Rows in the tables of [the schema](DATABASE_SCHEMA.md), early enough for an offi
 3. `case_transfers` and `freezes` while tracing, not only at the end
 
 A seed command with invented data exists for development only. It refuses to start when `APP_ENV=production`.
-
-## LLM gateway
-
-Internal only. Its port is not published.
-
-```http
-POST /v1/complete
-{"provider": "puku" | "openai", "system": "...", "user": "...", "schema": {...}, "timeout_ms": 20000}
-
-200 {"status": "OK", "data": {...}, "model": "...", "cost_usd": 0.0012, "latency_ms": 3100}
-200 {"status": "INVALID" | "TIMEOUT" | "ERROR", "message": "...", "latency_ms": 20000}
-GET /health   200
-```
-
-Both models sit behind the same route, so the engine never knows which one answered. `llm_calls.provider` records it. If a provider doesn't report a cost, we estimate it from the tokens and mark it as `ESTIMATE`.
 
 ## Portal API
 

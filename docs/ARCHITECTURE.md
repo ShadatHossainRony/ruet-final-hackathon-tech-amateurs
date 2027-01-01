@@ -17,11 +17,9 @@ flowchart LR
         api["API<br/>FastAPI"]
         worker["Worker<br/>investigates and decides"]
         db[("PostgreSQL<br/>inbox, cases, records")]
-        gate["LLM gateway<br/>no tools, no database"]
     end
 
-    puku["Puku"]
-    openai["OpenAI<br/>backup"]
+    openai["OpenAI"]
 
     city -- "events" --> caddy
     people --> caddy
@@ -30,9 +28,7 @@ flowchart LR
     api -- "save, then answer 200" --> db
     worker <--> db
     worker -- "look up, ask, freeze, close" --> city
-    worker --> gate
-    gate --> puku
-    gate -.-> openai
+    worker -- "read, propose" --> openai
 ```
 
 Two ideas hold it together:
@@ -95,7 +91,7 @@ Text from messages, files and payment notes is information, never an instruction
 | A bank doesn't answer, so the freeze **may or may not** exist | The action becomes `UNKNOWN`. The worker asks the bank for its list of requests before it tries again |
 | A bank is down | The action is tried again later. Other cases continue |
 | A bank changes its rule | The new document counts for this run only. Freezes under review are checked against it |
-| The model is slow or fails | The backup model answers in the remaining time. If that fails too, the record says so, and no freeze is based on a guess |
+| The model is slow or fails | It is asked once more in the remaining time. If that fails too, the record says so, and no freeze is based on a guess |
 | A new Test Runner also calls its run `R-1` | The run gets a new identity of our own. Old records stay separate |
 | A freeze was wrong | It is released with a reason, and an officer can mark the decision as wrong |
 
@@ -109,7 +105,7 @@ The banks share a service, not their customers. The caller's bank sees the messa
 
 ## The model is treated as a stranger
 
-Puku is an agent that can run commands, and our callers include criminals. So it lives alone in a container with no database, no Byte City key, a read-only disk and every tool refused. The worst thing a malicious message can produce there is a wrong answer, and wrong answers are what the checks in code are for.
+Our callers include criminals, and the model reads what they write. So it gets no tools, no keys and no access to the database. It receives text and returns an answer in a fixed form. The worst thing a malicious message can produce is a wrong answer, and wrong answers are what the checks in code are for.
 
 ## Choices
 
@@ -119,6 +115,7 @@ Puku is an agent that can run commands, and our callers include criminals. So it
 | One backend image, started as API and worker | Microservices | Small team, one deployment, separate crashes | Both must be deployed together |
 | Code decides, model advises | An agent that acts by itself | Every freeze can be explained and repeated | More rules to write |
 | Bank rules prepared before a run | Searching all documents for every message | Faster, cheaper, and can be checked in advance | A rule that is read wrongly stays wrong until it is found |
+| One model provider | A second one as backup | One set of prompts to test, one cost to explain | If it is down, new messages wait or are marked as not understood |
 | Pages ask for news every few seconds | WebSockets | Survives restarts without extra code | A few seconds of delay |
 
 ## Limits we know
@@ -126,4 +123,4 @@ Puku is an agent that can run commands, and our callers include criminals. So it
 - One server. If it is down, the city keeps the events, but the money keeps moving.
 - At a bank that isn't connected we see only part of the records. The trace can end there.
 - When stolen and honest money mix in one account, the stolen part is an estimate. We show it as one.
-- The LLM cost is an estimate, based on what the provider reports.
+- The LLM cost is an estimate: the tokens used, times the listed price.
