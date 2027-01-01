@@ -11,7 +11,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -20,7 +20,10 @@ from app.db.models import (
     Case,
     CaseBank,
     CaseLink,
+    CaseStep,
     CaseTransfer,
+    Correction,
+    CorrectionUse,
     Document,
     Evidence,
     File,
@@ -37,11 +40,22 @@ START = datetime(2027, 1, 1, 17, 0, tzinfo=UTC)
 SMALLEST_PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"  # noqa: E501
 
 
+LIKELY_MULE = {
+    "case_kind": "THEFT",
+    "how": "CODE_SHARED",
+    "account_type": "STUDENT",
+    "account_age": "UNDER_90_DAYS",
+    "moved_on_fast": True,
+    "dealt_before": False,
+}
+
+
 def minute(number: int) -> datetime:
     return START + timedelta(minutes=number)
 
 
 async def fill(db: AsyncSession) -> None:
+    await _remove_corrections(db)
     await db.execute(delete(Run).where(Run.source_id == SOURCE))
     await db.execute(delete(Document).where(Document.document_id.startswith("SAMPLE-")))
     run = Run(
@@ -68,6 +82,19 @@ async def fill(db: AsyncSession) -> None:
             reason="Money of both victims arrived at NB-7204 within ten minutes.",
         )
     )
+
+
+async def _remove_corrections(db: AsyncSession) -> None:
+    """The database keeps the step of a correction, so these have to go first."""
+    old = (
+        select(Correction.id)
+        .join(CaseStep, CaseStep.id == Correction.step_id)
+        .join(Case, Case.id == CaseStep.case_id)
+        .join(Run, Run.id == Case.run_id)
+        .where(Run.source_id == SOURCE)
+    )
+    await db.execute(delete(CorrectionUse).where(CorrectionUse.correction_id.in_(old)))
+    await db.execute(delete(Correction).where(Correction.id.in_(old)))
 
 
 def _add_documents(db: AsyncSession) -> None:
@@ -143,14 +170,31 @@ async def _add_theft_across_three_banks(db: AsyncSession, run: Run) -> Case:
                 body="Receipt TX-5550001",
                 extraction_method="TEXT_LAYER",
             ),
+            File(run_id=run.id, file_id="F-3", name="police_report.pdf", message_id="MSG-101"),
             Evidence(
                 run_id=run.id,
                 case_id=case.id,
                 evidence_id="TX-5550001",
                 kind="TRANSFER",
-                bank_id="BCB",
-                body="60,000 Tk from BC-5101 to NB-7204",
-                city_at=minute(2),
+                info="REPORTED",
+                city_at=minute(0),
+            ),
+            Evidence(
+                run_id=run.id,
+                case_id=case.id,
+                evidence_id="NB-7204",
+                kind="ACCOUNT",
+                bank_id="NEON",
+                city_at=minute(3),
+            ),
+            Evidence(
+                run_id=run.id,
+                case_id=case.id,
+                evidence_id="AP-1",
+                kind="APPROVAL",
+                bank_id="DOEL",
+                info="DW-8815",
+                city_at=minute(12),
             ),
             Evidence(
                 run_id=run.id,
@@ -216,7 +260,17 @@ async def _add_theft_across_three_banks(db: AsyncSession, run: Run) -> Case:
         ready_at=minute(15),
         result={"status": "ACCEPTED", "freeze_id": "FZ-1", "kind": "TEMPORARY"},
     )
-    db.add(freeze_request)
+    police_report = Action(
+        case_id=case.id,
+        city_action_id="A-4",
+        type="ASK_CALLER",
+        bank_id="BCB",
+        idempotency_key="sample-police-report",
+        request={"info": "POLICE_REPORT"},
+        status="STARTED",
+        ready_at=minute(31),
+    )
+    db.add_all([freeze_request, police_report])
     await db.flush()
     await add_step(
         db,
@@ -257,7 +311,7 @@ async def _add_theft_across_three_banks(db: AsyncSession, run: Run) -> Case:
         uncertainty="The account also received 2,000 Tk that may be honest money.",
         document_ids=["SAMPLE-NEON-FREEZE"],
         evidence_ids=["TX-5550001", "ST-1"],
-        features={"decision": "FREEZE", "case_kind": "THEFT", "how": "PHONE_SCAM"},
+        features={"decision": "FREEZE", **LIKELY_MULE},
     )
     await add_step(
         db,
@@ -276,6 +330,7 @@ async def _add_theft_across_three_banks(db: AsyncSession, run: Run) -> Case:
         city_at=minute(16),
         status="WAITING",
         bank_id="BCB",
+        action_id=police_report.id,
     )
     db.add_all(
         [
@@ -338,6 +393,15 @@ async def _add_theft_with_the_same_receiver(db: AsyncSession, run: Run) -> Case:
                 attempts=1,
             ),
         ]
+    )
+    await add_step(
+        db,
+        case.id,
+        "DECISION",
+        "Freeze the stolen money, starting at NB-7204",
+        city_at=minute(13),
+        reason="The caller was tricked, and the account is less than 90 days old.",
+        features={"decision": "FREEZE", **LIKELY_MULE, "how": "PRIZE_OR_JOB"},
     )
     await add_step(
         db,

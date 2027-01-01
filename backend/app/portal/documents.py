@@ -84,11 +84,19 @@ async def list_documents(
 
 
 @router.get("/documents/{document_id}")
-async def get_document(document_id: uuid.UUID, db: Database) -> DocumentText:
+async def get_document(
+    document_id: uuid.UUID, db: Database, run: uuid.UUID | None = None
+) -> DocumentText:
+    """With a run, it also says when the document was withdrawn in that run."""
     document = await db.get(Document, document_id)
     if document is None:
         raise not_found()
-    return DocumentText(**_describe(document, None).model_dump(), text=document.body)
+    withdrawn_at = await db.scalar(
+        select(DocumentWithdrawal.withdrawn_at).where(
+            DocumentWithdrawal.document_id == document.document_id, DocumentWithdrawal.run_id == run
+        )
+    )
+    return DocumentText(**_describe(document, withdrawn_at).model_dump(), text=document.body)
 
 
 @router.get("/documents/{document_id}/pdf")
