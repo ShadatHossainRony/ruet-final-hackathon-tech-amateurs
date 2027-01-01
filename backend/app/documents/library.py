@@ -6,7 +6,7 @@ import logging
 import uuid
 
 import httpx
-from sqlalchemy import null, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,7 +75,6 @@ async def save_document(
         "pdf": pdf,
         "extraction_method": method,
         "content_hash": content_hash,
-        "rule": null(),  # it was made from the old text
     }
     await db.execute(
         insert(Document)

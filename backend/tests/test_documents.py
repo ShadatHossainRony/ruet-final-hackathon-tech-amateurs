@@ -92,21 +92,17 @@ def test_only_new_and_changed_documents_are_read_again(sql, monkeypatch) -> None
 
     city = PretendedLibrary(document("T-1"), document("T-PDF", pdf=True))
     load(city)
-    sql("update documents set rule = '{}'")
     reads = []
     read_pdf = library.extract_pdf
     monkeypatch.setattr(library, "extract_pdf", lambda pdf: reads.append(1) or read_pdf(pdf))
 
     load(city)
     assert reads == []
-    assert sql("select count(*) from documents where rule is null") == [(0,)]
 
     city.documents[0]["body"] = "A new text"
     load(city)
     assert reads == []
-    assert sql("select document_id, body from documents where rule is null") == [
-        ("T-1", "A new text")
-    ]
+    assert sql("select body from documents where document_id = 'T-1'") == [("A new text",)]
 
 
 def test_an_unreadable_pdf_has_no_text(sql, caplog) -> None:

@@ -155,7 +155,16 @@ class Document(Base):
     pdf: Mapped[bytes | None]
     extraction_method: Mapped[str]
     content_hash: Mapped[bytes]
-    rule: Mapped[dict[str, Any] | None]
+    created_at: Mapped[datetime] = now()
+
+
+class FreezeRules(Base):
+    __tablename__ = "freeze_rules"
+
+    documents_hash: Mapped[bytes] = mapped_column(primary_key=True)
+    bank_id: Mapped[str] = mapped_column(ForeignKey("banks.id"))
+    document_ids: Mapped[list[str]]
+    rules: Mapped[dict[str, Any]]
     created_at: Mapped[datetime] = now()
 
 

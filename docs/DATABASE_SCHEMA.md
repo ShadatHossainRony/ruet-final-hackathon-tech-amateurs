@@ -155,7 +155,6 @@ create table documents (
   pdf               bytea,
   extraction_method text not null check (extraction_method in ('ORIGINAL','TEXT_LAYER','OCR','VISION')),
   content_hash      bytea not null,
-  rule              jsonb,                    -- structured rule, made by the engine
   created_at        timestamptz not null default now()
 );
 create unique index documents_library on documents (document_id) where run_id is null;
@@ -167,6 +166,15 @@ create table document_withdrawals (
   replaced_by  text,
   withdrawn_at timestamptz not null,
   primary key (run_id, document_id)
+);
+
+-- 007: what each bank asks for before it freezes money. One rule can come from several documents.
+create table freeze_rules (
+  documents_hash bytea primary key,           -- of all texts that were read, so a new text is read
+  bank_id        text not null references banks,
+  document_ids   text[] not null,
+  rules          jsonb not null,
+  created_at     timestamptz not null default now()
 );
 
 -- 004: cases
@@ -385,7 +393,7 @@ Every part may read. Only one part writes.
 
 | Writer | Tables |
 | --- | --- |
-| Engine | `runs`, `run_banks`, `inbox_events`, `documents`, `document_withdrawals`, `cases`, `case_banks`, `messages`, `evidence`, `files`, `actions`, `freezes`, `case_transfers`, `case_links`, `correction_uses` |
+| Engine | `runs`, `run_banks`, `inbox_events`, `documents`, `document_withdrawals`, `freeze_rules`, `cases`, `case_banks`, `messages`, `evidence`, `files`, `actions`, `freezes`, `case_transfers`, `case_links`, `correction_uses` |
 | Engine, through `add_step` | `case_steps` |
 | Portal | `banks`, `users`, `sessions`, `notices`, `corrections` |
 | LLM client | `llm_calls` |
