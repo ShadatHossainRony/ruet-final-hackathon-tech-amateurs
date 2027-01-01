@@ -132,7 +132,12 @@ class Engine:
     def _read_new_rules(self, run: RunContext, bank_id: str) -> None:
         """Right away, because reading takes a while and the next freeze needs them."""
         now = run.clock.now() if run.clock else datetime.now(UTC)
-        task = asyncio.create_task(rules_of(run.run_id, bank_id, now))
+
+        async def read() -> None:
+            await rules_of(run.run_id, bank_id, now, patient=True)
+            run.wake_all()  # the cases didn't wait for it
+
+        task = asyncio.create_task(read())
         self._reading.add(task)
         task.add_done_callback(self._reading.discard)
 

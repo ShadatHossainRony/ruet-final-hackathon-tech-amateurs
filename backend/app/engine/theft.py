@@ -64,7 +64,8 @@ NEXT_QUESTIONS = (
     [("PAYMENT_PROOF", "We ask the caller for a receipt")],
 )
 # Asking takes six minutes, and a freeze has ended ten minutes earlier than its document says.
-RENEW_BEFORE_THE_END = timedelta(minutes=20)
+# The rest is for slow answers of a model or a bank.
+RENEW_BEFORE_THE_END = timedelta(minutes=23)
 WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
 # The bank will say the same again, whatever we send.
@@ -82,6 +83,7 @@ class Held:
 
 async def work_on_theft(run: RunContext, case: Case) -> bool:
     """True when nothing more can change, so that the case can be closed."""
+    await keep_freezes(run, case)  # first, because reading and asking can take long
     # Always: some banks need the statement, and a lie often shows here.
     await ask(run, case, "HOW_IT_HAPPENED", "We ask the caller how it happened")
     await read_answers(run, case.id)
@@ -408,6 +410,11 @@ async def _earlier_payments(run: RunContext, reported: Transfer) -> int | None:
         found = await run.city.transfers(reported.from_account, until=reported.at)
     except CityError:
         return None
+    this = next((transfer for transfer in found if transfer.ref == reported.ref), None)
+    if this is None or this.other is None:
+        # A bank that isn't connected says only whether they dealt before, not how often.
+        # Once is no sign for a theft, and none against it.
+        return {True: 1, False: 0}.get(this.dealt_before) if this else None
     return sum(
         transfer.dir == "OUT"
         and transfer.other == reported.to_account

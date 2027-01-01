@@ -277,13 +277,16 @@ def bank_rule(monkeypatch):
 
     known: dict[str, BankRules] = {}
 
-    async def rules_of(run_id, bank_id, at):
+    async def rules_of(run_id, bank_id, at, patient=False):
         return known.get(bank_id)
 
     monkeypatch.setattr(freeze_check, "rules_of", rules_of)
     monkeypatch.setattr(theft, "rules_of", rules_of)
 
-    def add(document_id: str, rule: dict, bank: str = "NEON") -> None:
+    def add(document_id: str, rule: dict | None, bank: str = "NEON") -> None:
+        if rule is None:  # nobody can read it
+            known.pop(bank)
+            return
         known[bank] = BankRules.model_validate(
             {"freezes": [rule | {"basis": document_id}], "release": None, "channels": []}
         )

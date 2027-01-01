@@ -299,5 +299,36 @@ def test_without_the_model_there_is_no_plan(add_document, model, run_id, case_id
     from app.documents.freeze_check import plan_freeze
 
     add_document("T-1", TEXT)
-    model.answers = [None]
+    model.answers = [None, None]
     assert ask(lambda: plan_freeze(run_id, case_id, "NB-1000", 500, EVENING)) == [[]]
+
+
+def test_the_strong_model_reads_when_the_others_are_down(add_document, model, run_id) -> None:
+    from app.documents.freeze_rules import rules_of
+
+    add_document("T-1", TEXT)
+    model.answers = [None]
+    assert ask(lambda: rules_of(run_id, "NEON", EVENING)) != [None]
+    assert [request.strong for request in model.requests] == [False, True]
+
+
+def test_a_slow_reading_holds_up_nobody_and_is_not_paid_twice(
+    add_document, model, run_id, monkeypatch
+) -> None:
+    from app.documents import freeze_rules
+    from app.llm import client
+
+    async def slowly(request):
+        await asyncio.sleep(0.5)
+        return await model.complete(request)
+
+    monkeypatch.setattr(client, "complete", slowly)
+    monkeypatch.setattr(freeze_rules, "SECONDS_TO_WAIT", 0.05)
+    add_document("T-1", TEXT)
+
+    def read(**how):
+        return lambda: freeze_rules.rules_of(run_id, "NEON", EVENING, **how)
+
+    first, second, patient = ask(read(), read(), read(patient=True))
+    assert first is None and second is None and patient is not None
+    assert len(model.requests) == 1

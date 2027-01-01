@@ -35,7 +35,7 @@ def complaint(city, model, monkeypatch):
                                                   {"evidence": "STATEMENT", "above": 0}]}}
     )  # fmt: skip
 
-    async def rules_of(run_id, bank_id, at):
+    async def rules_of(run_id, bank_id, at, patient=False):
         return rules
 
     monkeypatch.setattr(freeze_check, "rules_of", rules_of)

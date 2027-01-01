@@ -99,7 +99,9 @@ class BankRules(_Form):
     channels: list[ChannelRule]
 
 
-_one_at_a_time = asyncio.Lock()  # two cases at the same bank must not pay for the same reading
+SECONDS_TO_WAIT = 5
+# Two cases at the same bank must not pay for the same reading.
+_readings: dict[bytes, asyncio.Task[BankRules | None]] = {}
 
 
 async def prepare_freeze_rules() -> None:
@@ -107,11 +109,17 @@ async def prepare_freeze_rules() -> None:
     async with new_session() as db:
         banks = list(await db.scalars(select(Bank.id).order_by(Bank.id)))
     for bank_id in banks:
-        await rules_of(None, bank_id, datetime.now(UTC))
+        await rules_of(None, bank_id, datetime.now(UTC), patient=True)
 
 
-async def rules_of(run_id: uuid.UUID | None, bank_id: str, at: datetime) -> BankRules | None:
-    """None if the bank has no such rules, or if nobody could read them."""
+async def rules_of(
+    run_id: uuid.UUID | None, bank_id: str, at: datetime, *, patient: bool = False
+) -> BankRules | None:
+    """None if the bank has no such rules, or if nobody could read them.
+
+    Also None if the reading takes long and the caller isn't `patient`. It goes on, and the
+    next one who asks gets the result. So a slow model holds up no freeze at another bank.
+    """
     async with new_session() as db:
         documents = [
             document
@@ -124,24 +132,34 @@ async def rules_of(run_id: uuid.UUID | None, bank_id: str, at: datetime) -> Bank
     key = _hash(documents)
     if saved := await _saved_rules(key):
         return saved
-    async with _one_at_a_time:
-        if saved := await _saved_rules(key):
-            return saved
-        rules = await _read(documents, run_id)
-        if rules is None:
-            log.error("Nobody could read the freeze rules of %s", bank_id)
-            return None
-        async with new_session.begin() as db:
-            await db.execute(
-                insert(FreezeRules)
-                .values(
-                    documents_hash=key,
-                    bank_id=bank_id,
-                    document_ids=[document.document_id for document in documents],
-                    rules=rules.model_dump(),
-                )
-                .on_conflict_do_nothing()
+    if key not in _readings:
+        reading = asyncio.create_task(_read_and_save(key, bank_id, documents, run_id))
+        _readings[key] = reading
+        reading.add_done_callback(lambda _: _readings.pop(key, None))
+    done, _ = await asyncio.wait({_readings[key]}, timeout=None if patient else SECONDS_TO_WAIT)
+    return done.pop().result() if done else None
+
+
+async def _read_and_save(
+    key: bytes, bank_id: str, documents: list[Document], run_id: uuid.UUID | None
+) -> BankRules | None:
+    if saved := await _saved_rules(key):
+        return saved
+    rules = await _read(documents, run_id)
+    if rules is None:
+        log.error("Nobody could read the freeze rules of %s", bank_id)
+        return None
+    async with new_session.begin() as db:
+        await db.execute(
+            insert(FreezeRules)
+            .values(
+                documents_hash=key,
+                bank_id=bank_id,
+                document_ids=[document.document_id for document in documents],
+                rules=rules.model_dump(),
             )
+            .on_conflict_do_nothing()
+        )
     return rules
 
 
@@ -178,7 +196,7 @@ async def _read(documents: list[Document], run_id: uuid.UUID | None) -> BankRule
             )
         )
         if result.status != "OK":
-            return None  # complete() has already tried twice
+            continue  # complete() has tried the model and its backup. The strong one is another
         rules = BankRules.model_validate(result.data)
         mistakes = find_mistakes(rules, documents)
         if not mistakes:

@@ -298,8 +298,6 @@ ALREADY_FOLLOWED = Say(
 
 async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
     """Everybody in the case gets the same message, so one stranger is enough to say less."""
-    if (await everything_said(case_id)).about == "SOMEONE_ELSES_ACCOUNT":
-        return False
     from_account = await db.scalar(
         select(CaseTransfer.from_account)
         .join(
@@ -309,6 +307,7 @@ async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
         .where(CaseTransfer.case_id == case_id, Evidence.info == REPORTED)
     )
     if from_account is None:
-        return True  # we found nothing, so there is nothing to give away
+        # We found nothing, so there is nothing to give away. But it may not be their account.
+        return (await everything_said(case_id)).about != "SOMEONE_ELSES_ACCOUNT"
     accounts = await db.scalars(select(Message.customer_accounts).where(Message.case_id == case_id))
     return all(from_account in own for own in accounts)

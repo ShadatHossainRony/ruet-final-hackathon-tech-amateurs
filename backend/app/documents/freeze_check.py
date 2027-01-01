@@ -71,7 +71,7 @@ async def plan_release(
     run_id: uuid.UUID, case_id: uuid.UUID, account_id: str, amount: int, at: datetime
 ) -> Plan | None:
     """Only what the bank wants to see. Whether the owner tells the truth is another question."""
-    rules = await rules_of(run_id, await _bank_of(account_id), at)
+    rules = await rules_of(run_id, await _bank_of(account_id), at, patient=True)
     if rules is None or rules.release is None:
         return None
     have = await _evidence(case_id, account_id, only_stolen=False)
