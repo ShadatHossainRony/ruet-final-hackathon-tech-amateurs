@@ -201,9 +201,14 @@ def test_money_map(officer, sql) -> None:
     assert (money["stolen"], money["frozen"], money["cashed_out"]) == (60_000, 40_000, 20_000)
 
 
-def test_freezes_belong_to_the_bank_of_the_account(officer) -> None:
-    assert [freeze["freeze_id"] for freeze in get(officer("NEON"), "/freezes")] == ["FZ-1"]
-    assert get(officer("BCB"), "/freezes") == []
+def test_freezes_are_seen_by_the_banks_of_the_case(officer) -> None:
+    def seen_by(bank: str) -> dict[str, str]:
+        return {freeze["freeze_id"]: freeze["whose"] for freeze in get(officer(bank), "/freezes")}
+
+    assert seen_by("NEON")["FZ-1"] == "OUR_ACCOUNT"
+    # Its customer's money is frozen elsewhere, so it sees that, with hidden account numbers.
+    assert set(seen_by("BCB").values()) == {"OUR_CUSTOMERS_MONEY"}
+    assert seen_by("SKY") == {"FZ-9": "OUR_ACCOUNT"}  # from another case
 
 
 def test_answered_questions_show_their_source(officer) -> None:

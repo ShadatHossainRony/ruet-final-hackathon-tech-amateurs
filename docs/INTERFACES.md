@@ -172,7 +172,8 @@ async def finish_step(session, step_id, status="DONE")    # for a step that was 
 
 ```python
 async def notices_in_use(session, bank_id) -> list[Notice]          # read again for every answer, no cache
-async def find_corrections(session, bank_id, features) -> list[Correction]
+async def find_corrections(session, bank_ids, features) -> list[Correction]  # newest first
+async def save_correction_use(session, correction_id, step_id, effect) -> None
 ```
 
 A notice can only help to answer a question. It is never a `basis`. A correction can change how sure we are, but it can't replace the bank's document or missing evidence.
