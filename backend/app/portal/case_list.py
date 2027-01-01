@@ -9,9 +9,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, column, exists, func, or_, select, table, true
+from sqlalchemy import ColumnElement, and_, column, exists, func, or_, select, table, true
+from sqlalchemy.orm import aliased
 
-from app.db.models import Action, Case, CaseBank, CaseStep, Freeze, Message, Run
+from app.db.models import Action, Case, CaseBank, CaseLink, CaseStep, Freeze, Message, Run
 from app.portal.access import Database, Viewer, WithAccess
 from app.records.masking import Mask
 
@@ -22,6 +23,7 @@ HOLDS_MONEY = ("ACTIVE", "UNDER_REVIEW")
 
 Attention = Literal["FREEZE_ENDS_SOON", "RULE_CHANGED", "ACTION_FAILED", "UNSURE"]
 
+Linked = aliased(Case)
 case_costs = table("case_costs", column("case_id"), column("cost_usd"))
 
 
@@ -40,6 +42,7 @@ class CaseSummary(BaseModel):
     banks: list[str]
     our_role: list[str]
     attention: list[Attention]
+    linked_cases: int  # also those of other banks, but only how many
     cost_usd: Decimal
     opened_at: datetime
     closed_at: datetime | None
@@ -50,6 +53,17 @@ def may_see(viewer: Viewer) -> ColumnElement[bool]:
     if viewer.bank_id is None:
         return true()
     return exists().where(CaseBank.case_id == Case.id, CaseBank.bank_id == viewer.bank_id)
+
+
+def worked_later() -> ColumnElement[bool]:
+    """A later action of the same type worked, so the failure of this one is repaired."""
+    later = aliased(Action)
+    return exists().where(
+        later.case_id == Action.case_id,
+        later.type == Action.type,
+        later.status == "DONE",
+        later.created_at > Action.created_at,
+    )
 
 
 def _reasons_for_attention() -> dict[Attention, ColumnElement[bool]]:
@@ -70,9 +84,31 @@ def _reasons_for_attention() -> dict[Attention, ColumnElement[bool]]:
         ),
         "RULE_CHANGED": has_freeze(Freeze.status == "UNDER_REVIEW"),
         "ACTION_FAILED": (Case.status != "CLOSED")
-        & exists().where(Action.case_id == Case.id, Action.status.in_(("FAILED", "UNKNOWN"))),
-        "UNSURE": or_(func.coalesce(Case.confidence == "LOW", False), newest_doubt.is_not(None)),
+        & exists().where(
+            Action.case_id == Case.id,
+            or_(Action.status == "UNKNOWN", and_(Action.status == "FAILED", ~worked_later())),
+        ),
+        "UNSURE": or_(
+            func.coalesce(Case.confidence == "LOW", False),
+            newest_doubt.is_not(None),
+            exists().where(
+                CaseStep.case_id == Case.id,
+                CaseStep.kind == "CLOSE",
+                CaseStep.uncertainty.is_not(None),
+            ),
+        ),
     }
+
+
+def _linked_cases() -> ColumnElement[int]:
+    return (
+        select(func.count(Linked.id.distinct()))
+        .select_from(CaseLink)
+        .join(Linked, Linked.id.in_((CaseLink.case_a, CaseLink.case_b)))
+        .where(Case.id.in_((CaseLink.case_a, CaseLink.case_b)), Linked.id != Case.id)
+        .correlate(Case)
+        .scalar_subquery()
+    )
 
 
 @router.get("/cases")
@@ -103,12 +139,13 @@ async def find_cases(
         .scalar_subquery()
     )
     cost = select(case_costs.c.cost_usd).where(case_costs.c.case_id == Case.id).scalar_subquery()
+    urgent = or_(*(is_true for name, is_true in reasons.items() if name != "UNSURE"))
     rows = (
         await db.execute(
-            select(Case, Run.city_run_id, frozen, cost, *reasons.values())
+            select(Case, Run.city_run_id, frozen, cost, _linked_cases(), *reasons.values())
             .join(Run, Run.id == Case.run_id)
             .where(may_see(viewer), *conditions)
-            .order_by(or_(*reasons.values()).desc(), Case.opened_at.desc())
+            .order_by(urgent.desc(), reasons["UNSURE"].desc(), Case.opened_at.desc())
             .limit(MOST_ROWS)
         )
     ).all()
@@ -133,12 +170,13 @@ async def find_cases(
                 banks=sorted({bank for bank, _ in banks[case.id]}),
                 our_role=sorted(role for bank, role in banks[case.id] if bank == viewer.bank_id),
                 attention=[name for name, is_true in zip(reasons, flags, strict=True) if is_true],
+                linked_cases=linked,
                 cost_usd=cost_usd,
                 opened_at=case.opened_at,
                 closed_at=case.closed_at,
             )
         )
-        for case, run_name, frozen_amount, cost_usd, *flags in rows
+        for case, run_name, frozen_amount, cost_usd, linked, *flags in rows
     ]
 
 

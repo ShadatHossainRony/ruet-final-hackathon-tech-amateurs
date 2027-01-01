@@ -40,7 +40,8 @@ class NoticeRow(BaseModel):
     title: str
     text: str
     written_by: str
-    created_at: datetime
+    created_at: datetime  # of this version
+    replaced_another: bool  # so created_at is the time of the last change
 
 
 def _describe(notice: Notice, writer: str) -> NoticeRow:
@@ -50,6 +51,7 @@ def _describe(notice: Notice, writer: str) -> NoticeRow:
         text=notice.body,
         written_by=writer,
         created_at=notice.created_at,
+        replaced_another=notice.replaces is not None,
     )
 
 
