@@ -349,3 +349,30 @@ def test_the_rule_that_replaced_the_old_one_comes_first(add_document, model, sql
     )
     assert [(plan.basis, plan.is_ready) for plan in gone] == [("T-2", False), ("T-1", True)]
     assert [plan.basis for plan in unknown] == ["T-1", "T-2"]
+
+
+def test_a_hanging_call_gets_company(monkeypatch) -> None:
+    """The second call wins, and the first one may finish, so that its cost is recorded."""
+    from types import SimpleNamespace
+
+    from app.documents import freeze_rules
+
+    calls, finished = [], []
+
+    async def complete(request):
+        number = len(calls)
+        calls.append(number)
+        await asyncio.sleep(0.2 if number == 0 else 0.01)
+        finished.append(number)
+        return SimpleNamespace(status="OK", number=number)
+
+    monkeypatch.setattr(freeze_rules, "SECONDS_BEFORE_A_SECOND_CALL", 0.02)
+    monkeypatch.setattr(freeze_rules.llm, "complete", complete)
+
+    async def read() -> int:
+        result = await freeze_rules._ask_without_hanging(None)
+        await asyncio.gather(*freeze_rules._slow_calls)
+        return result.number
+
+    assert asyncio.run(read()) == 1
+    assert calls == [0, 1] and finished == [1, 0]
