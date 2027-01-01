@@ -32,12 +32,14 @@ class CostOfCase(BaseModel):
 
 
 class Costs(BaseModel):
-    """The total is always the sum of all cases and of the calls without a case."""
+    """The total is always the sum of all cases, messages without a case, and shared work."""
 
     total_usd: Decimal
     calls: int
     without_case_usd: Decimal
     calls_without_case: int
+    shared_usd: Decimal  # for no single message or case, such as reading the rules of a bank
+    calls_shared: int
     calls_of_unknown_cost: int
     by_purpose: list[CostOfPurpose]
     by_case: list[CostOfCase]
@@ -54,6 +56,7 @@ async def get_costs(db: Database, run: uuid.UUID | None = None) -> Costs:
             LLMCall.input_tokens,
             LLMCall.output_tokens,
             LLMCall.status,
+            LLMCall.message_id,
             func.coalesce(LLMCall.case_id, Message.case_id).label("case_id"),
         )
         .outerjoin(Message, Message.id == LLMCall.message_id)
@@ -85,9 +88,9 @@ async def get_costs(db: Database, run: uuid.UUID | None = None) -> Costs:
         .order_by(cost.desc())
     )
     total = (await db.execute(select(count, cost).select_from(calls))).one()
-    without_case = (
-        await db.execute(select(count, cost).select_from(calls).where(calls.c.case_id.is_(None)))
-    ).one()
+    rest = select(count, cost).select_from(calls).where(calls.c.case_id.is_(None))
+    without_case = (await db.execute(rest.where(calls.c.message_id.is_not(None)))).one()
+    shared = (await db.execute(rest.where(calls.c.message_id.is_(None)))).one()
     # We stopped waiting for these, but the provider may have finished and charged for them.
     unknown = await db.scalar(select(count).select_from(calls).where(calls.c.status == "TIMEOUT"))
     return Costs(
@@ -95,6 +98,8 @@ async def get_costs(db: Database, run: uuid.UUID | None = None) -> Costs:
         calls=total[0],
         without_case_usd=without_case[1],
         calls_without_case=without_case[0],
+        shared_usd=shared[1],
+        calls_shared=shared[0],
         calls_of_unknown_cost=unknown or 0,
         by_purpose=[
             CostOfPurpose(**dict(zip(CostOfPurpose.model_fields, row, strict=True)))

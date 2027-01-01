@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from "react-router";
-import { Loaded } from "./parts";
+import { DownContext, Loaded } from "./parts";
 import { Shell } from "./Shell";
 import { MeContext, useWhoIsSignedIn } from "./session";
 import { Activity } from "./pages/Activity";
@@ -25,21 +25,25 @@ export function App() {
     );
   }
   return (
-    <Loaded query={me}>
-      {(person) =>
-        person && (
-          <MeContext value={person}>{person.access === "OPEN" ? <Pages isAdmin={person.role === "ADMIN"} /> : <Closed />}</MeContext>
-        )
-      }
-    </Loaded>
+    // The frame of the pages tells when something is down, so this one stays quiet.
+    <DownContext value={true}>
+      <Loaded query={me}>
+        {(person) =>
+          person && (
+            <MeContext value={person}>{person.access === "OPEN" ? <Pages isAdmin={person.role === "ADMIN"} /> : <Closed />}</MeContext>
+          )
+        }
+      </Loaded>
+    </DownContext>
   );
 }
 
 function Pages({ isAdmin }: { isAdmin: boolean }) {
+  const home = isAdmin ? "/activity" : "/cases";
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route index element={<Navigate to="/cases" replace />} />
+        <Route index element={<Navigate to={home} replace />} />
         <Route path="/cases" element={<Cases />} />
         <Route path="/cases/:id" element={<CasePage />} />
         <Route path="/freezes" element={<Freezes />} />
@@ -54,7 +58,7 @@ function Pages({ isAdmin }: { isAdmin: boolean }) {
         ) : (
           <Route path="/notices" element={<Notices />} />
         )}
-        <Route path="*" element={<Navigate to="/cases" replace />} />
+        <Route path="*" element={<Navigate to={home} replace />} />
       </Route>
     </Routes>
   );

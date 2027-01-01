@@ -211,6 +211,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Activity
+         * @description Who is busy, what happened last, and who still waits.
+         */
+        get: operations["get_activity_api_admin_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/failures": {
         parameters: {
             query?: never;
@@ -362,7 +382,7 @@ export interface paths {
         };
         /**
          * List Freezes
-         * @description Freezes on accounts of this bank. Those at other banks are shown in their case.
+         * @description Freezes on accounts of this bank, and those at other banks in cases it takes part in.
          */
         get: operations["list_freezes_api_freezes_get"];
         put?: never;
@@ -507,6 +527,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Activity */
+        Activity: {
+            /** Banks */
+            banks: components["schemas"]["BankActivity"][];
+            /** Steps */
+            steps: components["schemas"]["LatestStep"][];
+            /** Waiting */
+            waiting: components["schemas"]["WaitingMessage"][];
+        };
         /** AnsweredMessage */
         AnsweredMessage: {
             /**
@@ -540,6 +569,19 @@ export interface components {
             /** Replied At */
             replied_at: string | null;
         };
+        /** BankActivity */
+        BankActivity: {
+            /** Bank Id */
+            bank_id: string;
+            /** Cases */
+            cases: number;
+            /** Open Cases */
+            open_cases: number;
+            /** Frozen */
+            frozen: number;
+            /** Failures */
+            failures: number;
+        };
         /** BankName */
         BankName: {
             /** Id */
@@ -564,6 +606,8 @@ export interface components {
              * @enum {string}
              */
             connection: "CONNECTED" | "JOINING" | "NOT_IN_RUN";
+            /** Cases */
+            cases: number;
             /** Open Cases */
             open_cases: number;
         };
@@ -603,6 +647,8 @@ export interface components {
             our_role: string[];
             /** Attention */
             attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            /** Linked Cases */
+            linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
             /**
@@ -698,6 +744,8 @@ export interface components {
             our_role: string[];
             /** Attention */
             attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            /** Linked Cases */
+            linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
             /**
@@ -780,7 +828,7 @@ export interface components {
         };
         /**
          * Costs
-         * @description The total is always the sum of all cases and of the calls without a case.
+         * @description The total is always the sum of all cases, messages without a case, and shared work.
          */
         Costs: {
             /** Total Usd */
@@ -791,6 +839,10 @@ export interface components {
             without_case_usd: string;
             /** Calls Without Case */
             calls_without_case: number;
+            /** Shared Usd */
+            shared_usd: string;
+            /** Calls Shared */
+            calls_shared: number;
             /** Calls Of Unknown Cost */
             calls_of_unknown_cost: number;
             /** By Purpose */
@@ -911,10 +963,18 @@ export interface components {
             reason: string | null;
             /** Attempts */
             attempts: number;
+            /** Repaired */
+            repaired: boolean;
+            /** Model */
+            model: string | null;
+            /** Bank Id */
+            bank_id: string | null;
             /** Run */
             run: string | null;
             /** Case Id */
             case_id: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
             /**
              * At
              * Format: date-time
@@ -986,6 +1046,38 @@ export interface components {
             /** Commit */
             commit: string;
         };
+        /** LatestStep */
+        LatestStep: {
+            /** Id */
+            id: number;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * City At
+             * Format: date-time
+             */
+            city_at: string;
+            /** Run */
+            run: string;
+            /** Bank Id */
+            bank_id: string | null;
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** City Case Id */
+            city_case_id: string | null;
+            /** Kind */
+            kind: string;
+            /** Title */
+            title: string;
+            /** Status */
+            status: string;
+        };
         /** LinkedCase */
         LinkedCase: {
             /**
@@ -999,6 +1091,40 @@ export interface components {
             account_id: string;
             /** Reason */
             reason: string;
+        };
+        /** ListedFreeze */
+        ListedFreeze: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Freeze Id */
+            freeze_id: string;
+            /** Run */
+            run: string;
+            /** Case Id */
+            case_id: string | null;
+            /** Bank Id */
+            bank_id: string;
+            /** Account Id */
+            account_id: string;
+            /** Amount */
+            amount: number;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Basis */
+            basis: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
+            /** Whose */
+            whose: ("OUR_ACCOUNT" | "OUR_CUSTOMERS_MONEY" | "SAME_CASE") | null;
+            /** Minutes Left */
+            minutes_left: number | null;
         };
         /** Me */
         Me: {
@@ -1076,6 +1202,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Replaced Another */
+            replaced_another: boolean;
         };
         /** Officer */
         Officer: {
@@ -1292,6 +1420,34 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /**
+         * WaitingMessage
+         * @description The caller has no answer yet. With a case, the answer comes when the case is closed.
+         */
+        WaitingMessage: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Run */
+            run: string;
+            /** Bank Id */
+            bank_id: string;
+            /** Customer Name */
+            customer_name: string;
+            /** Text */
+            text: string;
+            /** Case Id */
+            case_id: string | null;
+            /** City Case Id */
+            city_case_id: string | null;
+            /**
+             * City At
+             * Format: date-time
+             */
+            city_at: string;
         };
     };
     responses: never;
@@ -1623,6 +1779,37 @@ export interface operations {
             };
         };
     };
+    get_activity_api_admin_activity_get: {
+        parameters: {
+            query?: {
+                run?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Activity"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_failures_api_admin_failures_get: {
         parameters: {
             query?: {
@@ -1882,7 +2069,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FreezeRow"][];
+                    "application/json": components["schemas"]["ListedFreeze"][];
                 };
             };
             /** @description Validation Error */

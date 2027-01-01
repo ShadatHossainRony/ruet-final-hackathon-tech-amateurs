@@ -36,6 +36,7 @@ class BankStatus(BaseModel):
     portal_status_at: datetime | None
     officers: list[Officer]
     connection: Literal["CONNECTED", "JOINING", "NOT_IN_RUN"]  # in the newest run
+    cases: int  # in the newest run, like the next one
     open_cases: int
 
 
@@ -80,11 +81,13 @@ async def describe(db: Database, bank: Bank, officers: list[Officer]) -> BankSta
     connection = "NOT_IN_RUN"
     if joined:
         connection = "CONNECTED" if joined.connected_at else "JOINING"
-    open_cases = await db.scalar(
-        select(func.count(CaseBank.case_id.distinct()))
+    case_id = CaseBank.case_id.distinct()
+    counts = await db.execute(
+        select(func.count(case_id), func.count(case_id).filter(Case.status != "CLOSED"))
         .join(Case, Case.id == CaseBank.case_id)
-        .where(CaseBank.bank_id == bank.id, Case.run_id == newest_run, Case.status != "CLOSED")
+        .where(CaseBank.bank_id == bank.id, Case.run_id == newest_run)
     )
+    cases, open_cases = counts.one()
     return BankStatus(
         id=bank.id,
         name=bank.name,
@@ -92,7 +95,8 @@ async def describe(db: Database, bank: Bank, officers: list[Officer]) -> BankSta
         portal_status_at=bank.portal_status_at,
         officers=officers,
         connection=connection,
-        open_cases=open_cases or 0,
+        cases=cases,
+        open_cases=open_cases,
     )
 
 
