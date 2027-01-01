@@ -14,7 +14,7 @@ commit=$(git rev-parse --short "${1:-origin/main}")
 ssh=(ssh -o StrictHostKeyChecking=yes ${DEPLOY_KEY:+-i "$DEPLOY_KEY" -o IdentitiesOnly=yes})
 
 echo "Sending $commit"
-git archive --format=tar "$commit" backend deploy |
+git archive --format=tar "$commit" backend frontend deploy |
   "${ssh[@]}" "$DEPLOY_SERVER" 'set -e; cd ~/golden-hour; rm -rf next; mkdir next; tar -x -C next'
 
 # The script comes in as an argument, so that no command in it can read the rest of it.
