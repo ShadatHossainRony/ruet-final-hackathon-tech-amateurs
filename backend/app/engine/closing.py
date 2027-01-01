@@ -15,8 +15,6 @@ from app.engine.transfers import MOST_DIFFERENCE, PART, REPORTED
 from app.engine.words import Say, taka
 from app.records.steps import add_step
 
-SECONDS_TO_SEND = 15  # keep these free at the end, for the request itself
-
 
 async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
     async with new_session() as db:
@@ -71,7 +69,6 @@ async def _reject(
 
 
 NOT_A_THEFT = Say(
-    facts=[],
     bn="ব্যাংকের রেকর্ড দেখে আমরা চুরির যথেষ্ট প্রমাণ পাইনি, তাই কারও টাকা আটকাইনি। নতুন তথ্য বা কাগজ "
     "থাকলে আপনার ব্যাংকে জানান।",
     banglish="Bank er record dekhe amra churir jothesto proman paini, tai karo taka atkaini. Notun "
@@ -109,7 +106,6 @@ def outcome_of_theft(stolen: int | None, frozen: int) -> str:
 def _about_the_money(stolen: int | None, frozen: int) -> Say:
     if stolen is None:
         return Say(
-            facts=["We could not find the payment in the bank's records, so we could not act."],
             bn="আপনি যে লেনদেনের কথা বলেছেন, তা ব্যাংকের রেকর্ডে খুঁজে পাইনি। তাই কিছু আটকাতে পারিনি। "
             "লেনদেনের আইডি পেলে আবার লিখুন।",
             banglish="Apni je transaction er kotha bolechen, ta bank er record e khuje paini. Tai "
@@ -119,11 +115,6 @@ def _about_the_money(stolen: int | None, frozen: int) -> Say:
         )
     if not frozen:
         return Say(
-            facts=[
-                f"The reported payment is {taka(stolen)}.",
-                "We found it in the bank's records, but none of the money is frozen.",
-                "The customer should report it to the police and keep the report.",
-            ],
             bn=f"আপনার {taka(stolen)} এর লেনদেনটি ব্যাংকের রেকর্ডে পেয়েছি, কিন্তু টাকা আটকানো যায়নি। "
             "আমরা দুঃখিত। থানায় জিডি করে কপি রাখুন।",
             banglish=f"Apnar {taka(stolen)} er transaction bank er record e peyechi, kintu taka "
@@ -131,18 +122,27 @@ def _about_the_money(stolen: int | None, frozen: int) -> Say:
             en=f"We found your payment of {taka(stolen)}, but none of it is frozen. We are sorry. "
             "Please report it to the police and keep the report.",
         )
+    lost = stolen - frozen
     return Say(
-        facts=[
-            f"The reported payment is {taka(stolen)}.",
-            f"{taka(frozen)} of it is now frozen and can't be taken out.",
-            "The banks decide about returning it. We can't promise a date.",
-        ],
-        bn=f"আপনার {taka(stolen)} এর মধ্যে {taka(frozen)} আটকানো হয়েছে, কেউ তুলতে পারবে না। টাকা ফেরতের "
-        "বিষয়টি ব্যাংক দেখবে।",
+        bn=f"আপনার {taka(stolen)} এর মধ্যে {taka(frozen)} আটকানো হয়েছে, কেউ তুলতে পারবে না। "
+        + (f"দুঃখিত, বাকি {taka(lost)} আটকানো যায়নি। থানায় জিডি করে কপি রাখুন। " if lost > 0 else "")
+        + "টাকা ফেরতের বিষয়টি ব্যাংক দেখবে।",
         banglish=f"Apnar {taka(stolen)} er moddhe {taka(frozen)} atkano hoyeche, keu tulte parbe "
-        "na. Taka ferot er bishoy ta bank dekhbe.",
-        en=f"Of your {taka(stolen)}, {taka(frozen)} is now frozen and can't be taken out. The "
-        "banks will decide about returning it.",
+        "na. "
+        + (
+            f"Dukkhito, baki {taka(lost)} atkano jayni. Thanay GD kore copy rakhun. "
+            if lost > 0
+            else ""
+        )
+        + "Taka ferot er bishoy ta bank dekhbe.",
+        en=f"Of your {taka(stolen)}, {taka(frozen)} is now frozen and can't be taken out. "
+        + (
+            f"We are sorry: the other {taka(lost)} could not be frozen. Please report it to the "
+            "police and keep the report. "
+            if lost > 0
+            else ""
+        )
+        + "The banks will decide about returning the frozen money.",
     )
 
 
@@ -166,10 +166,7 @@ async def close(
     reason: str,
     uncertainty: str | None = None,
 ) -> None:
-    time_left = run.clock.seconds_until(run.clock.ends_at) - SECONDS_TO_SEND
-    to_caller = await words.write(
-        say, language, run_id=run.run_id, case_id=case.id, timeout_s=min(20, time_left)
-    )
+    to_caller = say.fixed(language)
     async with new_session() as db:
         evidence = list(
             await db.scalars(
@@ -291,7 +288,6 @@ async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
 
 
 ALREADY_FOLLOWED = Say(
-    facts=[],
     bn="এই লেনদেনের অভিযোগ আমরা আগেই পেয়েছি এবং সেটি নিয়ে কাজ করেছি। নতুন করে কিছু করতে হবে না।",
     banglish="Ei transaction er ovijog amra agei peyechi ar sheta niye kaj korechi. Notun kore "
     "kichu korte hobe na.",

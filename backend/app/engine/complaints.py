@@ -461,11 +461,6 @@ async def _close_released(
         case,
         outcome="RELEASED",
         say=Say(
-            facts=[
-                f"The freeze of {taka(amount)} on {account_id} was lifted.",
-                "The customer can use the money again.",
-                "We are sorry for the trouble.",
-            ],
             bn=f"আপনার {account_id} অ্যাকাউন্টের {taka(amount)} এখন আবার ব্যবহার করতে পারবেন। "
             "অসুবিধার জন্য আমরা দুঃখিত।",
             banglish=f"Apnar {account_id} account er {taka(amount)} ekhon abar bebohar korte "
@@ -481,7 +476,6 @@ async def _close_released(
 
 
 NOTHING_FROZEN = Say(
-    facts=[],
     bn="আপনার অ্যাকাউন্টে আমরা এখন কোনো ফ্রিজ দেখছি না। সমস্যা থাকলে আপনার ব্যাংকের শাখায় কথা বলুন।",
     banglish="Apnar account e amra ekhon kono freeze dekhchi na. Shomossha thakle apnar bank er "
     "branch e kotha bolun.",

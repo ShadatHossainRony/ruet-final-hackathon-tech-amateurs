@@ -108,7 +108,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
 
 
 async def _is_settled(case: Case, judgement: Judgement | None, trail: Trail) -> bool:
-    """All of it is frozen for good, or all of it left as cash."""
+    """All of it is frozen for good or left as cash."""
     if await actions_of(case.id, *FREEZE_ACTIONS, statuses=OPEN):
         return False
     if judgement and judgement.decision != "FREEZE":
@@ -121,13 +121,11 @@ async def _is_settled(case: Case, judgement: Judgement | None, trail: Trail) -> 
                 )
             )
         )
-    if freezes:
-        lasting = sum(f.amount for f in freezes if f.kind == "PERMANENT" and f.status == "ACTIVE")
-        return lasting >= (case.stolen_amount or 0)
+    lasting = sum(f.amount for f in freezes if f.kind == "PERMANENT" and f.status == "ACTIVE")
     cash = sum(
         stolen for transfer, stolen in trail.transfers.values() if transfer.to_account == CASH
     )
-    return cash >= (case.stolen_amount or 0)
+    return lasting + cash >= (case.stolen_amount or 0)
 
 
 async def reported_transfer(run: RunContext, case_id: uuid.UUID) -> Transfer | None:

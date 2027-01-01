@@ -352,6 +352,18 @@ def test_all_transfers_of_one_theft_are_frozen(
     assert [closed["outcome"] for closed in city.closed] == ["RECOVERED"]
 
 
+def test_a_case_closes_when_all_money_is_frozen_or_cashed_out(
+    city, model, work, bank_rule, split_theft
+) -> None:
+    bank_rule("X-1", rule())
+    city.transfers.append(part("TX-9", 44, 20_400, "CASH", from_account="NB-2000"))
+    city.accounts["NB-2000"]["balance"] = 0
+    city.results = {"REQUEST_FREEZE": [FROZEN | {"freeze_id": f"FZ-{n}"} for n in (1, 2)]}
+    work(joined(), STARTED, message(), rounds=6)
+    [closed] = city.closed
+    assert closed["outcome"] == "PARTIAL" and "20,400 Tk" in closed["message_to_caller"]
+
+
 def test_other_payments_stay_out_when_the_sum_does_not_fit(
     city, model, work, bank_rule, split_theft, sql
 ) -> None:

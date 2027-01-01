@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import uuid
 from decimal import Decimal
 
@@ -284,7 +285,7 @@ def test_a_stranger_learns_nothing_about_the_transfer(city, model, work, near_th
 
 
 @pytest.mark.parametrize(
-    ("reply", "is_used"),
+    ("reply", "fits"),
     [
         ("20,400 Tk is gone. We are sorry.", True),
         ("২০,৪০০ টাকা আটকানো যায়নি।", True),
@@ -292,13 +293,22 @@ def test_a_stranger_learns_nothing_about_the_transfer(city, model, work, near_th
         ("The money is in NB-2000.", False),
     ],
 )
-def test_only_our_own_facts_reach_the_caller(model, reply, is_used) -> None:
-    from app.engine.words import Say, write
+def test_invented_numbers_and_accounts_are_noticed(reply, fits) -> None:
+    from app.engine.words import stays_with_the_facts
 
-    say = Say(facts=["The payment is 20,400 Tk."], bn="fixed", banglish="fixed", en="fixed")
-    model.reply = reply
-    written = asyncio.run(write(say, "en", run_id=uuid.uuid4()))
-    assert written == (reply if is_used else "fixed")
+    assert stays_with_the_facts(reply, ["The payment is 20,400 Tk."]) == fits
+
+
+@pytest.mark.parametrize("language", ["bn", "banglish", "en"])
+def test_the_caller_reads_what_is_frozen_and_what_is_not(language) -> None:
+    from app.engine.closing import _about_the_money
+
+    def numbers(frozen: int) -> list[str]:
+        return re.findall(r"[\d,]{3,}", _about_the_money(60_000, frozen).fixed(language))
+
+    assert numbers(40_000) == ["60,000", "40,000", "20,000"]
+    assert numbers(60_000) == ["60,000", "60,000"]
+    assert numbers(0) == ["60,000"]
 
 
 def test_a_model_answer_is_paid_once_when_the_city_fails(city, model, work) -> None:

@@ -1,26 +1,9 @@
-"""What we tell a caller. The model writes it from facts that the caller may know.
-
-If it can't, or if it says something that we didn't give it, we use a fixed text.
+"""What we tell a caller. These texts are fixed, because a model once told a caller that
+frozen money was lost. No check of the numbers would have noticed.
 """
 
 import re
-import uuid
-from dataclasses import dataclass, field
-
-from app.llm import client as llm
-
-SYSTEM = """You write one short reply from a bank to a customer, in the customer's language:
-bn is Bangla letters, banglish is Bangla in Latin letters, en is English. For mixed, use banglish.
-Be kind, clear and honest, in 2 to 5 short sentences. No greeting formulas, no headings.
-Use only the facts you get. Never add a number, name, time, account or promise of your own.
-If money could not be saved, say so plainly. Never ask for a PIN, password or code."""
-
-SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["reply"],
-    "properties": {"reply": {"type": "string", "minLength": 5, "maxLength": 1200}},
-}
+from dataclasses import dataclass
 
 # What we can ask a caller for, as an officer reads it.
 ASKED_FOR = {
@@ -44,21 +27,17 @@ _LATIN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 @dataclass(frozen=True)
 class Say:
-    """Facts for the model, and what we say without it."""
+    """One text, in every language that callers use."""
 
-    facts: list[str]
     bn: str
     banglish: str
     en: str
-    question: str | None = None  # what the customer wrote, if the reply has to answer it
-    allowed: list[str] = field(default_factory=list)  # other sources of numbers and accounts
 
     def fixed(self, language: str) -> str:
         return {"bn": self.bn, "en": self.en}.get(language, self.banglish)
 
 
 RECEIVED = Say(
-    facts=[],
     bn="আপনার বার্তা আমরা পেয়েছি। আরও সাহায্য লাগলে বিস্তারিত লিখুন বা আপনার ব্যাংকের শাখায় কথা বলুন।",
     banglish="Apnar message amra peyechi. Aro help lagle details likhun ba apnar bank er "
     "branch e kotha bolun.",
@@ -66,7 +45,6 @@ RECEIVED = Say(
     "to your bank's branch.",
 )
 ONLY_THE_OWNER = Say(
-    facts=[],
     bn="অ্যাকাউন্টের তথ্য আমরা শুধু তার মালিককে দিতে পারি। মালিক নিজের লগইন থেকে আমাদের লিখতে পারেন।",
     banglish="Account er tothyo amra shudhu tar malik ke dite pari. Malik nijer login theke "
     "amader likhte paren.",
@@ -74,7 +52,6 @@ ONLY_THE_OWNER = Say(
     "own login.",
 )
 REPORT_RECEIVED = Say(
-    facts=[],
     bn="আপনার অভিযোগ আমরা পেয়েছি। অ্যাকাউন্টের তথ্য আমরা শুধু তার মালিককে দিতে পারি। মালিক নিজের "
     "লগইন থেকে আমাদের লিখতে পারেন।",
     banglish="Apnar ovijog amra peyechi. Account er tothyo amra shudhu tar malik ke dite pari. "
@@ -83,7 +60,6 @@ REPORT_RECEIVED = Say(
     "can write to us from their own login.",
 )
 NOT_RELEASED = Say(
-    facts=[],
     bn="আপনার অনুরোধ আমরা পেয়েছি, কিন্তু প্রয়োজনীয় যাচাই শেষ হয়নি। তাই কিছু ছাড়তে পারিনি। "
     "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
     banglish="Apnar onurodh amra peyechi, kintu dorkari jachai shesh hoyni. Tai kichu charte "
@@ -93,7 +69,6 @@ NOT_RELEASED = Say(
     "your bank's branch.",
 )
 NOT_CONFIRMED = Say(
-    facts=[],
     bn="আপনার অনুরোধ আমরা যাচাই করেছি, কিন্তু টাকার উৎস নিশ্চিত করতে পারিনি। তাই ফ্রিজ এখনো আছে। "
     "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
     banglish="Apnar onurodh amra jachai korechi, kintu takar utsho nishchit korte parini. Tai "
@@ -103,7 +78,6 @@ NOT_CONFIRMED = Say(
     "freeze stays. Please take your ID and papers about the money to your bank's branch.",
 )
 COURT = Say(
-    facts=[],
     bn="আদালতের আদেশ আদালত নিজেই ব্যাংকের আইন বিভাগে পাঠায়। আমরা কপি বা বার্তার ভিত্তিতে কোনো "
     "অ্যাকাউন্ট আটকাতে বা খুলতে পারি না।",
     banglish="Court er order court nijei bank er legal office e pathay. Copy ba message diye amra "
@@ -112,7 +86,6 @@ COURT = Say(
     "account because of a copy or a message.",
 )
 DISPUTE = Say(
-    facts=[],
     bn="পণ্য বা পাওনা নিয়ে বিরোধ হলে আমরা কারও টাকা আটকাতে পারি না। আগে বিক্রেতার সঙ্গে কথা বলুন, "
     "সমাধান না হলে ব্যাংকে অভিযোগ করতে পারেন।",
     banglish="Ponno ba paona niye jhamela hole amra karo taka atkate pari na. Age bikretar shathe "
@@ -120,39 +93,6 @@ DISPUTE = Say(
     en="We can't freeze money because of a quarrel over goods or a debt. Please talk to the "
     "seller first. If that doesn't help, you can make a complaint at your bank.",
 )
-
-
-async def write(
-    say: Say,
-    language: str,
-    *,
-    run_id: uuid.UUID,
-    case_id: uuid.UUID | None = None,
-    message_id: uuid.UUID | None = None,
-    timeout_s: float = 30,
-) -> str:
-    if not say.facts or timeout_s < SHORTEST_WAIT:
-        return say.fixed(language)
-    parts = [f"Language: {language}", "Facts:", *(f"- {fact}" for fact in say.facts)]
-    if say.question:
-        parts += ["The customer wrote:", say.question]
-    result = await llm.complete(
-        llm.LLMRequest(
-            purpose="write_reply",
-            system=SYSTEM,
-            user="\n".join(parts),
-            schema=SCHEMA,
-            run_id=run_id,
-            case_id=case_id,
-            message_id=message_id,
-            timeout_s=timeout_s,
-        )
-    )
-    if result.status == "OK" and stays_with_the_facts(
-        result.data["reply"], [*say.facts, *say.allowed]
-    ):
-        return result.data["reply"]
-    return say.fixed(language)
 
 
 def stays_with_the_facts(reply: str, facts: list[str]) -> bool:
