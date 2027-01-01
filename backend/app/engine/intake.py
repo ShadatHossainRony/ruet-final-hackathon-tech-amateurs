@@ -14,7 +14,7 @@ from app.engine import words
 from app.engine.answers import shared_doubt
 from app.engine.context import RunContext
 from app.engine.questions import answer_question
-from app.engine.transfers import REPORTED, Found, find_transfer
+from app.engine.transfers import REPORTED, Found, find_transfer, follows
 from app.engine.understanding import Understanding, understand
 from app.engine.words import Say, taka
 from app.records.steps import add_step
@@ -111,14 +111,14 @@ async def _add_to_case(
         if found.transfer:
             case = await db.scalar(
                 select(Case)
-                .join(Evidence, Evidence.case_id == Case.id)
                 .where(
                     Case.run_id == run.run_id,
                     Case.kind == "THEFT",
                     Case.status != "CLOSED",
-                    Evidence.evidence_id == found.transfer.ref,
-                    Evidence.info == REPORTED,
+                    follows(found.transfer.ref),
                 )
+                .order_by(Case.opened_at)
+                .limit(1)
             )
         is_new = case is None
         if case is None:

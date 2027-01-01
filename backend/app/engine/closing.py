@@ -11,7 +11,7 @@ from app.db.session import new_session
 from app.engine import words
 from app.engine.answers import everything_said, first_message
 from app.engine.context import RunContext
-from app.engine.transfers import MOST_DIFFERENCE, REPORTED
+from app.engine.transfers import MOST_DIFFERENCE, REPORTED, follows
 from app.engine.understanding import Understanding
 from app.engine.words import Say, taka
 from app.records.steps import add_step
@@ -173,14 +173,17 @@ def _about_the_money(stolen: int | None, frozen: int) -> Say:
             "that it went to. The banks will decide about returning it. We can't give you a date "
             "yet.",
         )
+    lost = taka(stolen - frozen)
     return Say(
         facts=[],
         bn=f"আপনার {taka(stolen)} এর মধ্যে {taka(frozen)} আটকানো হয়েছে, কেউ তুলতে পারবে না। টাকা ফেরতের "
-        "বিষয়টি ব্যাংক দেখবে।",
+        f"বিষয়টি ব্যাংক দেখবে। দুঃখিত, বাকি {lost} আটকানো যায়নি। থানায় জিডি করে কপি রাখুন।",
         banglish=f"Apnar {taka(stolen)} er moddhe {taka(frozen)} atkano hoyeche, keu tulte parbe "
-        "na. Taka ferot er bishoy ta bank dekhbe.",
+        f"na. Taka ferot er bishoy ta bank dekhbe. Dukkhito, baki {lost} atkano jayni. Thanay "
+        "GD kore copy rakhun.",
         en=f"Of your {taka(stolen)}, {taka(frozen)} is now frozen and can't be taken out. The "
-        "banks will decide about returning it.",
+        f"banks will decide about returning it. We are sorry: the other {lost} could not be "
+        "frozen. Please report it to the police and keep the report.",
     )
 
 
@@ -302,13 +305,11 @@ async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
     async with new_session() as db:
         earlier = await db.scalar(
             select(Case)
-            .join(Evidence, Evidence.case_id == Case.id)
             .where(
                 Case.run_id == run.run_id,
                 Case.kind == "THEFT",
                 Case.opened_at < case.opened_at,
-                Evidence.evidence_id == ref,
-                Evidence.info == REPORTED,
+                follows(ref),
             )
             .order_by(Case.opened_at)
             .limit(1)
@@ -341,8 +342,6 @@ ALREADY_FOLLOWED = Say(
 
 async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID, said: Understanding) -> bool:
     """Everybody in the case gets the same message, so one stranger is enough to say less."""
-    if said.about == "SOMEONE_ELSES_ACCOUNT":
-        return False
     from_account = await db.scalar(
         select(CaseTransfer.from_account)
         .join(
@@ -352,6 +351,8 @@ async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID, said: Und
         .where(CaseTransfer.case_id == case_id, Evidence.info == REPORTED)
     )
     if from_account is None:
-        return True  # we found nothing, so there is nothing to give away
+        # Nothing to give away. Otherwise the record decides: "my son sent me money, and it is
+        # gone" is about the caller's own account, however a model reads it.
+        return said.about != "SOMEONE_ELSES_ACCOUNT"
     accounts = await db.scalars(select(Message.customer_accounts).where(Message.case_id == case_id))
     return all(from_account in own for own in accounts)

@@ -78,7 +78,8 @@ NEXT_QUESTIONS = (
     [("PAYMENT_PROOF", "We ask the caller for a receipt")],
 )
 # Asking takes six minutes, and a freeze has ended ten minutes earlier than its document says.
-RENEW_BEFORE_THE_END = timedelta(minutes=20)
+# The rest is for slow answers, such as a new rule that is still being read.
+RENEW_BEFORE_THE_END = timedelta(minutes=23)
 WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
 # The bank will say the same again, whatever we send.
@@ -159,7 +160,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
 
 
 async def _is_settled(case: Case, judgement: Judgement | None, trail: Trail) -> bool:
-    """All of it is frozen for good, or all of it left as cash."""
+    """All of it is frozen for good or left as cash."""
     if await actions_of(case.id, *FREEZE_ACTIONS, statuses=OPEN):
         return False
     if judgement and judgement.decision != "FREEZE":
@@ -172,13 +173,15 @@ async def _is_settled(case: Case, judgement: Judgement | None, trail: Trail) -> 
                 )
             )
         )
-    if freezes:
-        lasting = sum(f.amount for f in freezes if f.kind == "PERMANENT" and f.status == "ACTIVE")
-        return lasting >= (case.stolen_amount or 0)
-    cash = sum(
-        stolen for transfer, stolen in trail.transfers.values() if transfer.to_account == CASH
-    )
-    return cash >= (case.stolen_amount or 0)
+    lasting = sum(f.amount for f in freezes if f.kind == "PERMANENT" and f.status == "ACTIVE")
+    cash = sum(part for transfer, part in trail.transfers.values() if transfer.to_account == CASH)
+    stolen = case.stolen_amount or 0
+    if lasting >= stolen:
+        return True
+    # Before money is given up: the answer may change what we know, and another victim of the
+    # same account may have written at the same moment. Then part of the cash was theirs.
+    is_asking = bool(await actions_of(case.id, "ASK_CALLER", statuses=OPEN))
+    return lasting + cash >= stolen and not is_asking
 
 
 async def reported_transfer(run: RunContext, case_id: uuid.UUID) -> Transfer | None:
@@ -226,6 +229,8 @@ async def _rest_of_the_theft(run: RunContext, case: Case, reported: Transfer) ->
         more = await taken_with_it(run, reported, said)
     except CityError:
         return []  # the reported payment alone is enough to go on
+    followed = await _reported_before(run, case)
+    more = [transfer for transfer in more if transfer.ref not in followed]
     total = reported.amount + sum(transfer.amount for transfer in more)
     if more and case.stolen_amount != total:
         case.stolen_amount = total
@@ -246,6 +251,21 @@ async def _rest_of_the_theft(run: RunContext, case: Case, reported: Transfer) ->
         )
         await _note(run, case, f"The theft was more than one payment: also {names}", reason)
     return more
+
+
+async def _reported_before(run: RunContext, case: Case) -> set[str]:
+    """The payments of earlier cases. They freeze that money, so we don't do it again."""
+    async with new_session() as db:
+        refs = await db.scalars(
+            select(Evidence.evidence_id)
+            .join(Case, Case.id == Evidence.case_id)
+            .where(
+                Case.run_id == run.run_id,
+                Case.opened_at < case.opened_at,
+                Evidence.info == REPORTED,
+            )
+        )
+        return set(refs)
 
 
 # The money
@@ -782,11 +802,14 @@ async def keep_freezes(run: RunContext, case: Case) -> None:
     """Confirms freezes that would end, or renews them while something is missing."""
     async with new_session() as db:
         freezes = await db.scalars(
-            select(Freeze).where(
+            select(Freeze)
+            .where(
                 Freeze.case_id == case.id,
                 Freeze.status.in_(("STARTING", "ACTIVE", "UNDER_REVIEW")),
                 or_(Freeze.kind == "TEMPORARY", Freeze.status == "UNDER_REVIEW"),
             )
+            # The first one to end comes first, because a new rule may still have to be read.
+            .order_by(Freeze.expires_at.nulls_last())
         )
         would_end = list(freezes)
     for freeze in would_end:

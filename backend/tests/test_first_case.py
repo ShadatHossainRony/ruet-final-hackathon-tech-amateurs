@@ -52,7 +52,7 @@ class City:
             case ["GET", "accounts", account, "transfers"]:
                 return 200, {"transfers": [
                     {"ref": t["ref"], "at": t["at"], "dir": "OUT", "amount": t["amount"],
-                     "other_bank": t["to_bank"]}
+                     "other_bank": t["to_bank"], "other": t["to_account"]}
                     for t in self.transfers if t["from_account"] == account
                 ]}  # fmt: skip
             case ["GET", ""]:

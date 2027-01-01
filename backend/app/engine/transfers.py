@@ -4,8 +4,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import combinations
 
+from sqlalchemy import ColumnElement, select
+from sqlalchemy.orm import aliased
+
 from app.city.errors import CityError
 from app.city.models import AccountTransfer, Transfer
+from app.db.models import Case, CaseTransfer, Evidence
 from app.documents.rules import CITY_TIME
 from app.engine.context import RunContext
 from app.engine.understanding import Understanding
@@ -50,6 +54,34 @@ async def find_transfer(
     if claims.amount_taka or receivers:
         return await _search(run, accounts, claims, receivers)
     return Found(None, "The caller named neither a transfer, an amount nor a receiver.")
+
+
+def follows(ref: str) -> ColumnElement[bool]:
+    """Is it a case where this payment left the caller's account?
+
+    Also if the caller named another payment of the same theft. Two cases about the same
+    payment would freeze the money twice.
+    """
+    taken, reported = aliased(CaseTransfer), aliased(CaseTransfer)
+    return (
+        select(taken.ref)
+        .join(
+            reported,
+            (reported.case_id == taken.case_id) & (reported.from_account == taken.from_account),
+        )
+        .join(
+            Evidence,
+            (Evidence.case_id == reported.case_id) & (Evidence.evidence_id == reported.ref),
+        )
+        .where(
+            taken.case_id == Case.id,
+            taken.ref == ref,
+            taken.stolen > 0,
+            Evidence.info == REPORTED,
+        )
+        .correlate(Case)
+        .exists()
+    )
 
 
 async def taken_with_it(run: RunContext, reported: Transfer, claimed: int | None) -> list[Transfer]:
