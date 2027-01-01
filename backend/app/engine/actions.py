@@ -19,7 +19,7 @@ from app.db.session import new_session
 from app.documents.rules import CITY_TIME
 from app.engine.answers import save_answer
 from app.engine.context import RunContext
-from app.engine.words import taka
+from app.engine.words import in_words, taka
 from app.records.codes import hide_code
 from app.records.steps import StepKind, add_step
 
@@ -319,8 +319,9 @@ async def _caller_answered(
         await save_answer(db, run, action.case_id, action.request["info"], result, at)
         return
     later = result["status"] == "LATER"
-    title = "The caller will send it later" if later else "The caller doesn't have it"
-    await _add_result(db, action, at, f"{title}: {action.request['info']}", kind="ANSWER")
+    title = "The caller will tell us later" if later else "The caller can't tell us"
+    what = in_words(action.request["info"])
+    await _add_result(db, action, at, f"{title}: {what}", kind="ANSWER")
 
 
 async def _approval_decided(
@@ -399,7 +400,7 @@ async def _add_result(
         kind,
         title,
         city_at=at,
-        reason=f"Its reason: {reason}." if reason else None,
+        reason=f"Its reason: {in_words(reason)}." if reason else None,
         status="FAILED" if reason else "DONE",
         action_id=action.id,
     )

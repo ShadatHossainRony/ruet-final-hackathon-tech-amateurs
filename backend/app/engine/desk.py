@@ -9,9 +9,9 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from app.db.models import Case, Message
+from app.db.models import Case, Freeze, Message
 from app.db.session import new_session
 from app.engine.casework import advance
 from app.engine.context import RunContext, load_clock
@@ -22,6 +22,13 @@ log = logging.getLogger(__name__)
 AFTER_A_FAILURE = 5.0
 
 Work = Callable[[RunContext, uuid.UUID], Awaitable[None]]
+
+
+def _has_a_freeze_under_review():
+    """A new rule can do that after the case was closed, and then the freeze still needs us."""
+    return (
+        select(Freeze.id).where(Freeze.case_id == Case.id, Freeze.status == "UNDER_REVIEW").exists()
+    )
 
 
 class Desk:
@@ -45,7 +52,10 @@ class Desk:
             )
             cases = await db.scalars(
                 select(Case.id)
-                .where(Case.run_id == run.run_id, Case.status != "CLOSED")
+                .where(
+                    Case.run_id == run.run_id,
+                    or_(Case.status != "CLOSED", _has_a_freeze_under_review()),
+                )
                 .order_by(Case.opened_at)
             )
             work: list[tuple[uuid.UUID, Work]] = [

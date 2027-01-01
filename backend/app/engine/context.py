@@ -38,6 +38,9 @@ class RunContext:
         """Something happened that matters to this case."""
         self._due.pop(id_, None)
 
+    def wake_all(self) -> None:
+        self._due.clear()
+
 
 async def load_clock(db: AsyncSession, run_id: uuid.UUID) -> Clock | None:
     """None until the run has started. It comes from the database, so it survives a restart."""

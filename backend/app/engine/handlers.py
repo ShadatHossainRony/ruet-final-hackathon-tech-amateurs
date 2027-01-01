@@ -12,11 +12,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import File, InboxEvent, Message, Run, RunBank
+from app.db.models import Case, CaseTransfer, File, Freeze, InboxEvent, Message, Run, RunBank
 from app.documents.rules import save_rule_change
 from app.engine.actions import save_result
 from app.engine.answers import caller_update
 from app.engine.context import RunContext
+from app.engine.words import taka
+from app.records.steps import add_step
 
 log = logging.getLogger(__name__)
 
@@ -101,6 +103,70 @@ async def save_files(
 
 async def rule_change(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
     await save_rule_change(db, run.city, event)
+    payload = event.payload
+    new_id = payload["document"]["id"]
+    freezes = await db.scalars(
+        select(Freeze).where(
+            Freeze.run_id == run.run_id,
+            Freeze.case_id.is_not(None),
+            Freeze.freeze_id.in_(payload["freezes_under_review"]),
+        )
+    )
+    for freeze in freezes:
+        await add_step(
+            db,
+            freeze.case_id,
+            "RULE_CHANGE",
+            f"The rule behind the freeze {freeze.freeze_id} changed",
+            city_at=event.city_at,
+            reason=f"{new_id} replaces {payload['withdrawn']}. {freeze.bank_id} keeps the freeze "
+            "only if we confirm it under the new rule.",
+            document_ids=[new_id],
+        )
+    run.wake_all()  # what was impossible under the old rule may be possible now
+
+
+async def transfer_seen(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
+    """Money moved on an account that we watch. Every case whose money is there follows it."""
+    cases = await db.scalars(
+        select(CaseTransfer.case_id)
+        .join(Case, Case.id == CaseTransfer.case_id)
+        .where(
+            Case.run_id == run.run_id,
+            Case.status != "CLOSED",
+            CaseTransfer.to_account == event.payload["account_id"],
+        )
+        .distinct()
+    )
+    for case_id in cases:
+        run.wake(case_id)
+
+
+async def freeze_lapsed(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
+    payload = event.payload
+    case_id = await db.scalar(
+        update(Freeze)
+        .where(
+            Freeze.run_id == run.run_id,
+            Freeze.freeze_id == payload["freeze_id"],
+            Freeze.status != "LAPSED",
+        )
+        .values(status="LAPSED")
+        .returning(Freeze.case_id)
+    )
+    if case_id is None:
+        return
+    await add_step(
+        db,
+        case_id,
+        "RESULT",
+        f"The temporary freeze {payload['freeze_id']} ended: {taka(payload['amount'])} on "
+        f"{payload['account_id']} can move again",
+        city_at=event.city_at,
+        status="FAILED",
+        reason="It was not made permanent in time.",
+    )
+    run.wake(case_id)
 
 
 async def action_result(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
@@ -114,5 +180,7 @@ HANDLERS: dict[str, Handler] = {
     "MESSAGE": message,
     "ACTION_RESULT": action_result,
     "CALLER_UPDATE": caller_update,
+    "TRANSFER_SEEN": transfer_seen,
+    "FREEZE_LAPSED": freeze_lapsed,
     "RULE_CHANGE": rule_change,
 }

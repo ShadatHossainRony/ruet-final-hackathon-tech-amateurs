@@ -471,29 +471,37 @@ def _gives_up(held: Held) -> bool:
     return len(held.refusals) >= MOST_TRIES or bool(FINAL_REFUSALS & set(held.refusals))
 
 
+async def _ask_for_approval(
+    run: RunContext, case: Case, account_id: str, bank_id: str, amount: int, plan: Plan
+) -> str | None:
+    """Asks once. Returns what became of an earlier question, or None if this was the first."""
+    asked = [
+        action
+        for action in await actions_of(case.id, "ESCALATE")
+        if action.request["account_id"] == account_id
+    ]
+    if asked:
+        return asked[-1].status
+    await start(
+        run,
+        case,
+        "ESCALATE",
+        {"account_id": account_id, "amount": amount, "evidence": plan.evidence},
+        f"We ask for approval to freeze {taka(amount)} on {account_id}",
+        bank_id=bank_id,
+        reason=f"{plan.basis} wants an approval for this amount.",
+        document_ids=[plan.basis],
+    )
+    return None
+
+
 async def _get_approval(
     run: RunContext, case: Case, account: Account, amount: int, plans: list[FreezePlan]
 ) -> FreezePlan | None:
     """Asks for it once. After a refusal, we freeze what the bank allows without it."""
     plan = next(plan for plan in plans if plan.missing == ["APPROVAL"])
-    asked = [
-        action
-        for action in await actions_of(case.id, "ESCALATE")
-        if action.request["account_id"] == account.account_id
-    ]
-    if not asked:
-        await start(
-            run,
-            case,
-            "ESCALATE",
-            {"account_id": account.account_id, "amount": amount, "evidence": plan.evidence},
-            f"We ask for approval to freeze {taka(amount)} on {account.account_id}",
-            bank_id=account.bank,
-            reason=f"{plan.basis} wants an approval for this amount.",
-            document_ids=[plan.basis],
-        )
-        return None
-    if asked[-1].status != "FAILED":
+    status = await _ask_for_approval(run, case, account.account_id, account.bank, amount, plan)
+    if status != "FAILED":
         return None
     now = run.clock.now()
     rules = await rules_of(run.run_id, account.bank, now)
@@ -548,6 +556,15 @@ async def keep_freezes(run: RunContext, case: Case) -> None:
         await _make_it_last(run, case, freeze)
 
 
+async def confirm_again(run: RunContext, case: Case) -> None:
+    """For a closed case. The bank accepts actions while one of its freezes is under review."""
+    await read_answers(run, case.id)
+    reported = await reported_transfer(run, case.id)
+    if reported:
+        await check_police_reports(case.id, reported)
+    await keep_freezes(run, case)
+
+
 async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
     now = run.clock.now()
     tries = [
@@ -576,6 +593,11 @@ async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
         )
         return
     await _ask_for_evidence(run, case, plans if plan is None else [])
+    needs_approval = next((plan for plan in plans if plan.missing == ["APPROVAL"]), None)
+    if plan is None and needs_approval:
+        await _ask_for_approval(
+            run, case, freeze.account_id, freeze.bank_id, freeze.amount, needs_approval
+        )
     if freeze.expires_at and freeze.expires_at - now <= RENEW_BEFORE_THE_END:
         await _renew(run, case, freeze)
 
