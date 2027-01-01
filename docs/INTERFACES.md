@@ -59,6 +59,7 @@ class LLMRequest:
     schema: dict                 # JSON Schema of the answer
     timeout_s: float = 30
     max_tokens: int = 800        # of the answer. Bangla needs many
+    strong: bool = False         # GPT-6.3 Astra, for a second look at an unsure case
     run_id: UUID | None = None
     case_id: UUID | None = None
     message_id: UUID | None = None
@@ -68,9 +69,11 @@ class LLMResult:
     data: dict | None            # matches the schema when status is OK
     cost_usd: Decimal
     latency_ms: int
+    model: str                   # who answered. It may be the backup
 ```
 
 - It never raises for a model failure. The engine handles all four statuses.
+- GPT-5.6 Luna answers. If it is down or too slow, the second attempt goes to Claude Haiku 5.5, and a broken model rests for a minute. With `strong=True`, GPT-6.3 Astra answers. It costs about seven times as much, so use it only after the first answer was unsure. Look at `model`: if Astra is down, the backup has answered, and the case is still unsure.
 - It saves every attempt with its cost by itself, also the failed ones.
 - It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time that is left after waiting.
 - It replaces phone numbers in `user` before the text leaves our server.

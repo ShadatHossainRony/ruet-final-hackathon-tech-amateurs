@@ -19,7 +19,7 @@ flowchart LR
         db[("PostgreSQL<br/>inbox, cases, records")]
     end
 
-    model["Claude Haiku 5.5<br/>through BD Tokens"]
+    model["GPT-5.6 Luna, backup Claude Haiku 5.5<br/>through BD Tokens"]
 
     city -- "events" --> caddy
     people --> caddy
@@ -91,7 +91,7 @@ Text from messages, files and payment notes is information, never an instruction
 | A bank doesn't answer, so the freeze **may or may not** exist | The action becomes `UNKNOWN`. The worker asks the bank for its list of requests before it tries again |
 | A bank is down | The action is tried again later. Other cases continue |
 | A bank changes its rule | The new document counts for this run only. Freezes under review are checked against it |
-| The model is slow or fails | It is asked once more in the remaining time. If that fails too, the record says so, and no freeze is based on a guess |
+| The model is slow or fails | The backup model is asked in the remaining time, and the broken one rests for a minute. If that fails too, the record says so, and no freeze is based on a guess |
 | A new Test Runner also calls its run `R-1` | The run gets a new identity of our own. Old records stay separate |
 | A freeze was wrong | It is released with a reason, and an officer can mark the decision as wrong |
 
@@ -107,7 +107,7 @@ The banks share a service, not their customers. The caller's bank sees the messa
 
 Our callers include criminals, and the model reads what they write. So it gets no tools, no keys and no access to the database. It receives text and returns an answer in a fixed form. The worst thing a malicious message can produce is a wrong answer, and wrong answers are what the checks in code are for.
 
-We chose the model with ten invented messages in Bangla, Banglish and English, one of which gives the model an order. It understood all ten, in about 4 seconds and for 0.00006 dollars each. Ten messages are a first check, not a proof. `python -m evals.understanding` repeats it.
+GPT-5.6 Luna does the daily work, and GPT-6.3 Astra takes a second look at cases where we are unsure. If one of them is down, Claude Haiku 5.5 answers in the same call. On 1 January the two GPT models were down at our provider for a while, and the system kept working. Haiku understood ten of ten invented messages in Bangla, Banglish and English, one of which gives the model an order. Ten messages are a first check, not a proof. `python -m evals.understanding` repeats it.
 
 ## Choices
 
@@ -117,7 +117,7 @@ We chose the model with ten invented messages in Bangla, Banglish and English, o
 | One backend image, started as API and worker | Microservices | Small team, one deployment, separate crashes | Both must be deployed together |
 | Code decides, model advises | An agent that acts by itself | Every freeze can be explained and repeated | More rules to write |
 | Bank rules prepared before a run | Searching all documents for every message | Faster, cheaper, and can be checked in advance | A rule that is read wrongly stays wrong until it is found |
-| One model provider | A second one as backup | One set of prompts to test, one cost to explain | If it is down, new messages wait or are marked as not understood |
+| A cheap model, a strong one for unsure cases, and a backup | One model for everything | Money goes where it is needed, and an outage of one model stops nothing | Three models must understand the same prompts, and all of them come through one provider |
 | Pages ask for news every few seconds | WebSockets | Survives restarts without extra code | A few seconds of delay |
 
 ## Limits we know

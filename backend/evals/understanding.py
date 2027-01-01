@@ -6,7 +6,6 @@ python -m evals.understanding        sends at least 10 real requests and costs m
 import asyncio
 from typing import NamedTuple
 
-from app.config import get_settings
 from app.db.session import engine
 from app.llm.client import LLMRequest, LLMResult, complete
 
@@ -83,7 +82,8 @@ async def main() -> None:
         else:
             print(f"  missed: {example.text[:50]}... {result.status} {result.data} not {expected}")
     cost = sum(result.cost_usd for result in results)
-    print(f"{get_settings().llm_model}: {right} of {len(EXAMPLES)} right, {cost:.6f} US dollars")
+    models = ", ".join(sorted({result.model for result in results}))
+    print(f"{models}: {right} of {len(EXAMPLES)} right, {cost:.6f} US dollars")
     await engine.dispose()
 
 
