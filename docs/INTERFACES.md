@@ -1,0 +1,202 @@
+# Interfaces
+
+How the parts of the system talk to each other. The Byte City API itself is documented by the Test Runner at `http://localhost:12027/docs`, and that page wins over this file.
+
+## Folders
+
+```text
+backend/app/
+  events/        event API, inbox
+  city/          Byte City client
+  engine/        worker, decisions, prompts
+  llm/           client for the LLM gateway, cost records
+  extraction/    text from PDFs
+  records/       add_step, masking
+  portal/        routes for the front end
+  db/            models, migrations
+  config.py, logs.py, main.py
+llm-gateway/     small Node service in front of Puku and Gemini
+frontend/        React
+deploy/          Compose, Caddy, scripts
+```
+
+The API and the worker are two containers from the same image. A crash in one does not stop the other.
+
+## Facts about the Byte City API that shape the design
+
+| Fact | Effect |
+| --- | --- |
+| At most 10 requests a second per run, otherwise `SLOW_DOWN` | The portal never calls the city. It reads our database only |
+| `504 BANK_TIMEOUT` means "may or may not have worked" | Action status `UNKNOWN`. The engine checks it with `LIST_REQUESTS` or the same `Idempotency-Key` before asking again |
+| An `Idempotency-Key` helps only "if the bank recognises" it | It is not a guarantee, so the engine still has to check |
+| A freeze has no end time in the API | `expires_at` comes from the bank's document and may be empty |
+| A freeze that is temporary or under review at the end of the run does not count | The portal shows both as urgent |
+| `SEND_CODE` returns the real code and phone number | Never stored, never logged, never given to the model |
+| `CONNECTION_CHECK` comes with run `R-0` | Answer `200`, store nothing |
+
+## What the engine can call
+
+### Ask the model
+
+```python
+async def complete(req: LLMRequest) -> LLMResult
+
+class LLMRequest:
+    purpose: str                 # "triage", "read_rule", "decide", "write_reply"
+    system: str
+    user: str                    # untrusted text goes here, never into system
+    schema: dict                 # JSON Schema of the answer
+    timeout_s: float = 20
+    run_id: UUID | None = None
+    case_id: UUID | None = None
+    message_id: UUID | None = None
+
+class LLMResult:
+    status: "OK" | "INVALID" | "TIMEOUT" | "ERROR"
+    data: dict | None            # matches the schema when status is OK
+    cost_usd: Decimal
+    latency_ms: int
+```
+
+- It never raises for a model failure. The engine handles all four statuses.
+- It saves every attempt with its cost by itself, also the failed ones.
+- It makes at most two attempts, and both together stay within `timeout_s`. After `INVALID` it asks the same model again. After `TIMEOUT` or `ERROR` it asks the backup, Gemini. The first attempt gets at most 60% of the time.
+- At most 3 calls run at the same time. The others wait, and the waiting counts toward `timeout_s`. We change the 3 after measuring.
+
+### Read a PDF
+
+```python
+async def extract_pdf(data: bytes) -> ExtractedText
+
+class ExtractedText:
+    text: str
+    method: "TEXT_LAYER" | "OCR" | "VISION"
+    readable: bool               # False: treat the file as not read, and say so
+```
+
+### Record a step
+
+```python
+async def add_step(session, case_id, kind, title, *, city_at, status="DONE",
+                   reason=None, uncertainty=None, bank_id=None, detail=None,
+                   features=None, document_ids=(), evidence_ids=(), action_id=None) -> int
+```
+
+**`title`, `reason`, `uncertainty` and `cases.summary` are read by every bank in the case.** Write account ids there as they are, and the server masks them for other banks. Put names, phone numbers and quotes from the caller into `detail`. `add_step` rejects a phone number in shared text.
+
+### Notices and corrections
+
+```python
+async def notices_in_use(session, bank_id) -> list[Notice]          # read again for every answer, no cache
+async def find_corrections(session, bank_id, features) -> list[Correction]
+```
+
+A notice can only help to answer a question. It is never a `basis`. A correction can change how sure we are, but it can't replace the bank's document or missing evidence.
+
+`features` is a flat object that the engine fills for every `DECISION` step:
+
+```json
+{"decision": "FREEZE", "case_kind": "THEFT", "how": "PHONE_SCAM",
+ "account_type": "STUDENT", "account_age": "UNDER_90_DAYS",
+ "moved_on_fast": true, "dealt_before": false}
+```
+
+Two decisions are similar when `decision` and `case_kind` are equal and at least three of the other fields match.
+
+## What the engine writes, and when
+
+Rows in the tables of [the schema](DATABASE_SCHEMA.md), early enough for an officer to follow a case live:
+
+1. `runs`, `messages`, `cases` and `case_banks` as soon as a message arrives
+2. `case_steps` for every step, also for failures
+3. `case_transfers` and `freezes` while tracing, not only at the end
+
+A seed command with invented data exists for development only. It refuses to start when `APP_ENV=production`.
+
+## LLM gateway
+
+Internal only. Its port is not published.
+
+```http
+POST /v1/complete
+{"provider": "puku" | "gemini", "system": "...", "user": "...", "schema": {...}, "timeout_ms": 20000}
+
+200 {"status": "OK", "data": {...}, "model": "...", "cost_usd": 0.0012, "latency_ms": 3100}
+200 {"status": "INVALID" | "TIMEOUT" | "ERROR", "message": "...", "latency_ms": 20000}
+GET /health   200
+```
+
+Both models sit behind the same route, so the engine never knows which one answered. `llm_calls.provider` records it. If a provider doesn't report a cost, we estimate it from the tokens and mark it as `ESTIMATE`.
+
+## Portal API
+
+Under `/api`, JSON, same origin as the pages. The session is a cookie with `HttpOnly`, `Secure` and `SameSite=Lax`. Lists take `limit` (at most 100) and `before`.
+
+| Route | Who | Returns |
+| --- | --- | --- |
+| `POST /auth/signup` | anyone | `201`. Fields: `name`, `email`, `password`, `bank_id` |
+| `POST /auth/login`, `POST /auth/logout` | anyone | `200` with the user, `204` |
+| `GET /auth/me` | signed in | User, bank, and whether access is open |
+| `GET /admin/banks` | admin | Each bank: portal status, officers, connection in the latest run, open cases |
+| `POST /admin/banks/{id}/approve`, `/suspend` | admin | The bank |
+| `POST /admin/users/{id}/approve`, `/reject` | admin | The user |
+| `GET /admin/overview?run=` | admin | Runs, cases by status and outcome, frozen money, failures |
+| `GET /admin/failures?run=` | admin | Failed events, actions and model calls |
+| `GET /admin/costs?run=` | admin | Total, per case, per purpose, messages without a case |
+| `GET /runs` | officer, admin | Runs, newest first |
+| `GET /cases?run=&status=&attention=` | officer, admin | List of cases |
+| `GET /cases/{id}` | officer, admin | Case, messages, steps, evidence, freezes, links, cost |
+| `GET /cases/{id}/money` | officer, admin | Nodes and edges for the map |
+| `GET /freezes?run=&status=` | officer, admin | Freezes at this bank |
+| `GET /messages?run=&without_case=true` | officer, admin | Messages answered without a case |
+| `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
+| `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
+| `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
+| `POST /steps/{id}/corrections`, `DELETE /corrections/{id}` | officer | The correction |
+| `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit |
+
+Errors look like the city's: `{"error": "CODE", "message": "..."}`.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `NOT_SIGNED_IN` | 401 | No valid session |
+| `WAITING_FOR_APPROVAL`, `BANK_SUSPENDED` | 403 | Checked on every request, so a suspension works at once |
+| `NOT_ALLOWED` | 403 | Wrong role |
+| `NOT_FOUND` | 404 | Does not exist, **or belongs to another bank** |
+| `INVALID` | 422 | Wrong input, with `field` |
+| `SLOW_DOWN` | 429 | Too many sign-in attempts |
+
+### Shape of a case in the list
+
+```json
+{"id": "uuid", "city_case_id": "K-1", "run": "R-1", "kind": "THEFT", "status": "WAITING",
+ "outcome": null, "confidence": "MEDIUM", "summary": "...", "stolen": 85000, "frozen": 50000,
+ "banks": ["BCB", "NEON"], "our_role": ["VICTIM"], "attention": ["FREEZE_ENDS_SOON", "UNSURE"],
+ "cost_usd": "0.0143", "opened_at": "2027-01-01T23:10:00+06:00", "closed_at": null}
+```
+
+`attention` is computed when the list is read:
+
+| Value | When |
+| --- | --- |
+| `FREEZE_ENDS_SOON` | A temporary freeze in this case is active |
+| `RULE_CHANGED` | A freeze is `UNDER_REVIEW` |
+| `ACTION_FAILED` | An action is `FAILED` or `UNKNOWN` |
+| `UNSURE` | `confidence` is `LOW`, or the newest decision has an `uncertainty` |
+
+## What each bank sees
+
+A case can cross banks. The victim's bank must be able to explain the case to its customer. The bank that holds the money must be able to judge a freeze at its own counter. Neither needs the other's customer data.
+
+| Data | Victim's bank | Bank that holds money | Admin |
+| --- | --- | --- | --- |
+| Caller's name, message, files, answers | yes | no, shown as "a customer of BCB" | yes |
+| Own accounts and their owners | yes | yes | yes |
+| Accounts at other banks | `NB-••71`, bank and amount | `BC-••29`, bank and amount | yes |
+| Steps, reasons, uncertainty, documents | yes | yes, with masked accounts | yes |
+| Step `detail` | own only | own only | yes |
+| Freezes | own in full, others as amount and status | own in full, others as amount and status | yes |
+| Linked cases | only if the bank is also in the other case. Otherwise only how many exist | the same | yes |
+| Phone numbers | last two digits | last two digits | last two digits |
+
+One function builds the answer for a viewer, and every route uses it. The page receives only what the viewer may see.

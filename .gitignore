@@ -1,0 +1,21 @@
+# Local only, never pushed
+notes/
+study-only/
+docs/plan/
+GOLDEN_HOUR_TWO_PERSON_AGENT_PROMPT.md
+RUET_2K27_GOLDEN_HOUR_PROBLEM_STATEMENT.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Build output and dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.next/
+dist/
+build/
+*.log
