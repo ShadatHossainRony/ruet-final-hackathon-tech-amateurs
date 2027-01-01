@@ -177,4 +177,12 @@ def in_words(code: str) -> str:
 
 
 def taka(amount: int) -> str:
-    return f"{amount:,} Tk"
+    """1,30,000 Tk: as people here write it, and as the portal shows it."""
+    thousands, rest = divmod(amount, 1000)
+    if not thousands:
+        return f"{rest} Tk"
+    groups = []
+    while thousands:
+        thousands, group = divmod(thousands, 100)
+        groups.insert(0, f"{group:02}" if thousands else str(group))
+    return f"{','.join(groups)},{rest:03} Tk"

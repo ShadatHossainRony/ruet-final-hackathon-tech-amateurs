@@ -8,6 +8,7 @@ from app.city.models import AccountTransfer, Transfer
 from app.documents.rules import CITY_TIME
 from app.engine.context import RunContext
 from app.engine.understanding import Understanding
+from app.engine.words import taka
 
 # Marks the transfer that the caller reported, among all transfers of a case.
 REPORTED = "REPORTED"
@@ -96,7 +97,7 @@ def _doubt(transfer: Transfer, claims: Understanding) -> str | None:
     claimed = claims.amount_taka
     if claimed and abs(transfer.amount - claimed) > transfer.amount * MOST_DIFFERENCE:
         return (
-            f"The caller speaks of {claimed:,} Tk, but the bank's record says "
-            f"{transfer.amount:,} Tk. We use the record."
+            f"The caller speaks of {taka(claimed)}, but the bank's record says "
+            f"{taka(transfer.amount)}. We use the record."
         )
     return None

@@ -24,6 +24,7 @@ from app.db.models import (
     Message,
     User,
 )
+from app.engine.words import taka
 from app.errors import not_found
 from app.portal.access import Database, Viewer, WithAccess
 from app.portal.case_list import (
@@ -370,7 +371,7 @@ async def _facts_in_words(db: Database, case: Case) -> dict[str, str]:
     for result in results:
         if result.get("status") == "APPROVED" and result.get("evidence_id") in words:
             words[result["evidence_id"]] = (
-                f"The duty manager approved a freeze of {result['amount']:,} Tk "
+                f"The duty manager approved a freeze of {taka(result['amount'])} "
                 f"on {result['account_id']}."
             )
     return words
@@ -381,10 +382,10 @@ def _transfer_in_words(transfer: CaseTransfer) -> str:
         "CASH": "was taken out as cash",
         "UNKNOWN": "went to an account that we can't see",
     }.get(transfer.to_account, f"went to {transfer.to_account}")
-    text = f"At {transfer.city_at.astimezone(CITY_ZONE):%H:%M}, {transfer.amount:,} Tk "
+    text = f"At {transfer.city_at.astimezone(CITY_ZONE):%H:%M}, {taka(transfer.amount)} "
     text += f"from {transfer.from_account} {place}."
     if 0 < transfer.stolen < transfer.amount:
-        text += f" {transfer.stolen:,} Tk of it is stolen money."
+        text += f" {taka(transfer.stolen)} of it is stolen money."
     return text
 
 

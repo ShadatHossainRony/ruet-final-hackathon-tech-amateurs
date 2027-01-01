@@ -323,3 +323,11 @@ def test_a_model_answer_is_paid_once_when_the_city_fails(city, model, work) -> N
     work(joined(), STARTED, message())
     assert len([request for request in model.asked if request.purpose == "triage"]) == 1
     assert isinstance(model.asked[0].message_id, uuid.UUID)
+
+
+def test_amounts_are_written_as_people_here_write_them() -> None:
+    from app.engine.words import numbers_in, taka
+
+    assert [taka(n) for n in (90, 1_000, 20_400, 130_000, 12_345_678)] == [
+        "90 Tk", "1,000 Tk", "20,400 Tk", "1,30,000 Tk", "1,23,45,678 Tk"]  # fmt: skip
+    assert numbers_in(taka(130_000)) == {"130000"}
