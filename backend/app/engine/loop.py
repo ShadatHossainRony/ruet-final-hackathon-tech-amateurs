@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.city.client import CityClient, new_connection
 from app.db.models import InboxEvent, Run
 from app.db.session import new_session
+from app.documents.freeze_rules import rules_of
 from app.engine.catch_up import (
     catch_up,
     end_replaced_runs,
@@ -62,6 +63,7 @@ class Engine:
         self._connection = connection
         self._runs: dict[uuid.UUID, RunContext] = {}
         self.desk = Desk()
+        self._reading: set[asyncio.Task] = set()  # otherwise Python may drop them
 
     def context(self, run: Run) -> RunContext:
         if run.id not in self._runs:
@@ -121,9 +123,18 @@ class Engine:
                     .where(InboxEvent.id == event_id)
                     .values(status="DONE", processed_at=datetime.now(UTC), last_error=None)
                 )
+            if event.kind == "RULE_CHANGE":
+                self._read_new_rules(run, event.payload["bank"])
         except Exception as error:  # one bad event must not stop the others
             log.exception("%s: event %s (%s) failed", run.name, event.n, event.kind)
             await _try_later(event, error)
+
+    def _read_new_rules(self, run: RunContext, bank_id: str) -> None:
+        """Right away, because reading takes a while and the next freeze needs them."""
+        now = run.clock.now() if run.clock else datetime.now(UTC)
+        task = asyncio.create_task(rules_of(run.run_id, bank_id, now))
+        self._reading.add(task)
+        task.add_done_callback(self._reading.discard)
 
 
 def _is_waiting():

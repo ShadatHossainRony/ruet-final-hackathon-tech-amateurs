@@ -25,14 +25,14 @@ from app.db.models import (
 from app.db.session import new_session
 from app.documents.freeze_check import FreezePlan, Plan, plan_confirmation, plan_freeze
 from app.documents.freeze_rules import rules_of
-from app.engine.actions import OPEN, actions_of, ask, start
+from app.engine.actions import FREEZING_TAKES, OPEN, actions_of, ask, start
 from app.engine.answers import (
     check_police_reports,
     everything_said,
     first_message,
     read_answers,
 )
-from app.engine.closing import close_if_known
+from app.engine.closing import close_if_followed, close_if_known
 from app.engine.complaints import find_released
 from app.engine.context import RunContext
 from app.engine.intake import add_lookup_step, save_reported_transfer
@@ -67,7 +67,6 @@ NEXT_QUESTIONS = (
 RENEW_BEFORE_THE_END = timedelta(minutes=20)
 WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
-FREEZING_TAKES = timedelta(minutes=6)
 # The bank will say the same again, whatever we send.
 FINAL_REFUSALS = {"DUPLICATE_REQUEST"}
 
@@ -89,6 +88,8 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
     reported = await reported_transfer(run, case.id) or await _find_missing_transfer(run, case)
     if reported is None:
         await close_if_known(run, case)
+        return False
+    if await close_if_followed(run, case, reported.ref):
         return False
     await check_police_reports(case.id, reported)
     now = run.clock.now()

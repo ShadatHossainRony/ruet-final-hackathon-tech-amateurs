@@ -20,6 +20,7 @@ from app.records.steps import add_step
 
 WAIT_FOR_THE_MODEL = timedelta(minutes=15)
 SECONDS_BETWEEN_TRIES = 10
+ANSWER_BEFORE_THE_END = timedelta(minutes=5)
 CASH = "CASH"  # the city's name for money that left the banks
 
 STORY_IN_WORDS = {
@@ -43,7 +44,9 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
     )
     if claims.read_by_model:
         run.understood[id_] = claims
-    elif not message.transfer_ref and run.clock.now() < message.city_at + WAIT_FOR_THE_MODEL:
+    elif not message.transfer_ref and run.clock.now() < min(
+        message.city_at + WAIT_FOR_THE_MODEL, run.clock.ends_at - ANSWER_BEFORE_THE_END
+    ):
         # A reply is final, and nobody has read whether this is a theft.
         run.look_again(id_, SECONDS_BETWEEN_TRIES)
         return
