@@ -224,7 +224,7 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
 | `POST /steps/{id}/corrections` | officer | The correction. Fields: `right_answer` (`FREEZE`, `NO_FREEZE`, `RELEASE` or `REFUSE_RELEASE`: the opposite of what the AI decided) and `reason`. `409 ALREADY_CORRECTED` if the bank has an active one |
 | `DELETE /corrections/{id}` | officer | `204`. Later decisions don't use it any more |
-| `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit |
+| `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit, and how many banks have their freeze rules read, such as `5/5` |
 
 Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 

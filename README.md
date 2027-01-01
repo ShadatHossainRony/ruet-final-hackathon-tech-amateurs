@@ -88,13 +88,15 @@ Many cases run side by side. One that waits for a caller or a bank holds up nobo
 - **Wait:** not enough points yet, and the caller has not told us how it happened. We watch the account meanwhile.
 - **Don't freeze:** everything else. The case stays open until shortly before the run ends, because new facts can change the decision.
 - **Honest shops and agents** with steady income are never frozen, whatever the points say. Tracing stops at them too.
+- **Accounts further down the trail** are judged for themselves, because nobody reported them. A business, or somebody the payer had paid before, is left alone, unless the money rushes through their account as well.
+- **If we were wrong,** we ask the bank to release our own freeze as soon as the signs turn against a theft.
 
 The code is in [`judgement.py`](backend/app/engine/judgement.py), [`tracing.py`](backend/app/engine/tracing.py) and [`theft.py`](backend/app/engine/theft.py).
 
 Why points, and not the verdict of a model? See [the design decisions](docs/DESIGN.md).
 
 ### When it is unsure
-It asks the caller, one thing after the other: the transfer id, then amount, time and receiver, then a receipt. If the signs still point both ways, it doesn't freeze. It writes down what it was unsure about, and the case is marked `Unsure` in the portal. If stolen and other money mix in an account, the stolen part is shown as an estimate.
+It asks the caller, one thing after the other: the transfer id, then amount, time and receiver, then a receipt. If the signs still point both ways, it doesn't freeze. It writes down what it was unsure about, and the case is marked `Unsure` in the portal. At the end, such a case is closed as `LOST` with an honest message that we could not be sure, and not as "no theft". If stolen and other money mix in an account, the stolen part is shown as an estimate.
 
 ### May this bank freeze it? The bank's own rules
 
@@ -113,7 +115,7 @@ Keeping an honest customer's money is as wrong as letting a thief have it. So a 
 2. **What is frozen?** We find the freeze and the payment it came with.
 3. **Where did the money come from?** We ask the caller. If the answer comes later, we wait for it.
 4. **Is that true?** The model compares the answer with the records and with what the bank calls usual for such an account. Code counts the signs: the same payer paid at least twice before **+3**, the account has been steady for months **+2**, the records support the answer **+2**, the amount is usual **+1**. Against it: a first payment from this payer **−1**, far more than ever before **−2**, the money left again within an hour **−2**, the records contradict the answer **−3**.
-5. **Release or keep?** From 3 points we ask the bank to release the freeze, with the evidence its own document wants. The freeze always stays if the records contradict the answer, or if a theft report that we believe names this money. The caller gets an answer either way.
+5. **Release or keep?** From 3 points we ask the bank to release the freeze, with the evidence its own document wants. The freeze always stays if the records contradict the answer, or if a theft report that we believe names this account. If stolen money only reached the account later on the trail, that costs **3** points. The caller gets an answer either way.
 
 The code is in [`complaints.py`](backend/app/engine/complaints.py).
 
@@ -162,14 +164,14 @@ Code: [`access.py`](backend/app/portal/access.py), [`masking.py`](backend/app/re
 | **Officer corrections** | Sign in as an officer and open a case. At a step of the kind `Decision`, choose `This decision is wrong`, say why, and save. In a later similar case, the decision shows `Learned from a correction`, its effect and the case it came from |
 | **Private logs** | Search the logs for a victim's number, as below. Every line of the API and the worker passes [one formatter](backend/app/logs.py) that hides phone numbers, also with spaces, dashes, `+880` or Bangla digits. It also cuts the rows that the database repeats in its errors |
 
-Two decisions are similar if the AI decided the same and at least three of these agree: how it happened, type of account, its age, money moved on fast, dealt before. For a complaint: type of account, dealt before, usual amount, money moved on fast. A correction counts only in cases that the officer's bank is part of. It never overrides the protection of honest shops, a bank's rule or missing evidence.
+Two decisions are similar if both are about the same kind of case and at least three of these agree: how it happened, type of account, its age, money moved on fast, dealt before. For a complaint: type of account, dealt before, usual amount, money moved on fast. A correction counts only in cases that the officer's bank is part of. It never overrides the protection of honest shops, a bank's rule or missing evidence.
 
 To search the logs of **all** containers on the server, also for numbers with spaces, hidden digits or Bangla digits:
 
 ```bash
 cd ~/golden-hour
 docker compose --env-file .env -f current/deploy/compose.yaml logs --no-color |
-  LC_ALL=C.UTF-8 grep -P '(?<![\d০-৯])[0০][1১]([\s().,/_–-]{0,3}[\dXx০-৯]){9}(?![\d০-৯])'
+  LC_ALL=C.UTF-8 grep -P '(?<![\d০-৯])([8৮]{2}[\s-]?)?[0০][1১]([\s().,/_–-]{0,3}[\dXx০-৯]){9}(?![\d০-৯])'
 ```
 
 It should find nothing. On a laptop, `docker compose logs --no-color` is enough before the `|`.

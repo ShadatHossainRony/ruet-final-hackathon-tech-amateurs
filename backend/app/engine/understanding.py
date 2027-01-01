@@ -3,8 +3,10 @@
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import Any
 
+from app.documents.rules import CITY_TIME
 from app.llm import client as llm
 
 SYSTEM = """You read messages that customers of five banks in Bangladesh send to their bank, in
@@ -111,6 +113,7 @@ class Understanding:
 async def understand(
     text: str,
     *,
+    at: datetime,
     run_id: uuid.UUID,
     message_id: uuid.UUID,
     case_id: uuid.UUID | None = None,
@@ -121,7 +124,7 @@ async def understand(
         llm.LLMRequest(
             purpose="triage",
             system=SYSTEM,
-            user=text,
+            user=f"(Written on {at.astimezone(CITY_TIME):%d %B %Y, %H:%M}.)\n{text}",
             schema=SCHEMA,
             run_id=run_id,
             case_id=case_id,
@@ -144,10 +147,11 @@ async def understand_statement(
     first: str,
     statement: str,
     *,
+    at: datetime,
     run_id: uuid.UUID,
     message_id: uuid.UUID,
     case_id: uuid.UUID,
 ) -> Understanding:
     """Reads a statement together with the first message, because alone it may mislead."""
     text = f"First message:\n{first}\n\nHow it happened, asked later:\n{statement}"
-    return await understand(text, run_id=run_id, message_id=message_id, case_id=case_id)
+    return await understand(text, at=at, run_id=run_id, message_id=message_id, case_id=case_id)

@@ -42,7 +42,11 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
     if message.case_id or message.replied_at:
         return  # finished in the meantime
     claims = run.understood.get(id_) or await understand(
-        message.body, run_id=run.run_id, message_id=id_, transfer_ref=message.transfer_ref
+        message.body,
+        at=message.city_at,
+        run_id=run.run_id,
+        message_id=id_,
+        transfer_ref=message.transfer_ref,
     )
     if claims.read_by_model:
         run.understood[id_] = claims

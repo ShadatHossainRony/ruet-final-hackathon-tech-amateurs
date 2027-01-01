@@ -1,4 +1,4 @@
-"""The city's time. It is counted from the moment RUN_STARTED reached us."""
+"""The city's time. Counted from RUN_STARTED, and moved forward if that reached us late."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta

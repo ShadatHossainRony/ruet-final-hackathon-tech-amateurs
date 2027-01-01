@@ -69,7 +69,7 @@ Some banks offer a quick freeze that ends by itself, and a lasting one that need
 - We take the way for which we **have the evidence now**. If both are ready, we prefer the one that covers the whole amount, and then the lasting one.
 - A temporary freeze buys time. We ask for the missing evidence at once and confirm the freeze when it is there. If it comes too late, we ask the bank to renew it.
 - **Only lasting freezes count as saved.** A temporary one ends after we close the case, so our report doesn't call that money recovered.
-- If we no longer believe that it was theft, we don't confirm it. Then it ends by itself, which is the mildest way to correct a mistake.
+- If we no longer believe that it was theft, we don't confirm it, and it ends by itself. A lasting freeze doesn't, so we ask the bank to release it.
 
 Rejected: waiting until everything for a lasting freeze is there. By then the money is often gone.
 
