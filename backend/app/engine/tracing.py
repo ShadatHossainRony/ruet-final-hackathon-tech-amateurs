@@ -1,5 +1,6 @@
 """Follows stolen money from account to account, in the banks' records."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -58,6 +59,7 @@ class Trail:
     places: list[Place]  # in the order in which the money reached them
     transfers: dict[str, tuple[Transfer, int]]  # and the stolen part
     unreachable: list[str] = field(default_factory=list)  # accounts whose bank is down
+    also_taken: list[str] = field(default_factory=list)  # other payments of the caller
 
 
 def follow(
@@ -104,12 +106,17 @@ def follow(
     return Flow(left, moved)
 
 
-async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Trail:
-    """`stops_at` says whether the money stops at a place, such as an honest shop."""
-    found = {reported.ref: (reported, reported.amount)}
+async def trace(
+    run: RunContext, case: Case, reported: Transfer, stops_at, more: Sequence[Transfer] = ()
+) -> Trail:
+    """`stops_at` says whether the money stops at a place, such as an honest shop.
+
+    `more` are other payments of the same theft."""
+    found = {transfer.ref: (transfer, transfer.amount) for transfer in (reported, *more)}
     places: dict[str, Place] = {}
     unreachable: list[str] = []
-    waiting = [reported.to_account]
+    waiting = [transfer.to_account for transfer in (reported, *more)]
+    first_at = min(transfer.at for transfer in (reported, *more))
     lookups = 0
     while waiting and lookups < MOST_LOOKUPS:
         account_id = waiting.pop(0)
@@ -119,7 +126,7 @@ async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Tr
         if place is None:
             lookups += 1
             try:
-                place = await _visit(run, case, account_id, reported.at)
+                place = await _visit(run, case, account_id, first_at)
             except CityError:
                 if account_id == reported.to_account:
                     raise  # without it we know nothing
@@ -147,7 +154,12 @@ async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Tr
             transfer = known[0] if known else await _whole_transfer(run, place.account, moved)
             found[moved.ref] = (transfer, stolen)
             waiting.append(transfer.to_account)
-    return Trail([place for place in places.values() if place.arrivals], found, unreachable)
+    return Trail(
+        [place for place in places.values() if place.arrivals],
+        found,
+        unreachable,
+        [transfer.ref for transfer in more],
+    )
 
 
 # Another report counts only if we believed it, and if somebody else wrote it.

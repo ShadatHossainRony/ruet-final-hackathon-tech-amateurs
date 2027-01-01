@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import combinations
 
 from app.city.errors import CityError
 from app.city.models import AccountTransfer, Transfer
@@ -17,6 +18,10 @@ LOOK_BACK = timedelta(hours=24)
 # People round: "20 hajar" for 20,400.
 MOST_DIFFERENCE = 0.05
 MINUTES_OFF, MOST_MINUTES_OFF = 20, 120
+# One theft in several payments.
+TOGETHER, TWICE_WITHIN = timedelta(minutes=30), timedelta(minutes=10)
+KNOWN_FOR = timedelta(days=60)
+LEAST_PART, MOST_PARTS = 500, 8
 NOT_THEIRS = "The money left an account that isn't the caller's, so we tell them nothing about it."
 
 
@@ -45,6 +50,62 @@ async def find_transfer(
     if claims.amount_taka or receivers:
         return await _search(run, accounts, claims, receivers)
     return Found(None, "The caller named neither a transfer, an amount nor a receiver.")
+
+
+async def taken_with_it(run: RunContext, reported: Transfer, claimed: int | None) -> list[Transfer]:
+    """The other payments of the same theft. A caller who lost money in three often names one.
+
+    Only payments to people whom the caller never paid before, and only if together they make
+    the amount that the caller speaks of. Without an amount: the same sum again at once.
+    """
+    if claimed and claimed <= reported.amount * (1 + MOST_DIFFERENCE):
+        return []
+    sent = [
+        transfer
+        for transfer in await run.city.transfers(
+            reported.from_account, since=reported.at - KNOWN_FOR
+        )
+        if transfer.dir == "OUT" and transfer.ref != reported.ref
+    ]
+    known = {t.other for t in sent if t.at < reported.at - TOGETHER} - {None}
+    near = [
+        transfer
+        for transfer in sent
+        if abs(transfer.at - reported.at) <= TOGETHER
+        and transfer.amount >= LEAST_PART
+        and "CASH" not in (transfer.other, transfer.other_bank)
+        and not transfer.dealt_before
+        and transfer.other not in known
+        and (transfer.other or transfer.dealt_before is False)
+    ]
+    if claimed is None:
+        chosen = [
+            transfer
+            for transfer in near
+            if transfer.amount == reported.amount and abs(transfer.at - reported.at) <= TWICE_WITHIN
+        ]
+    else:
+        near = sorted(near, key=lambda transfer: abs(transfer.at - reported.at))[:MOST_PARTS]
+        chosen = _that_make(claimed - reported.amount, near, claimed * MOST_DIFFERENCE)
+    found = [await look_up(run, transfer.ref) for transfer in chosen]
+    return [transfer for transfer in found if transfer]
+
+
+def _that_make(
+    amount: int, transfers: list[AccountTransfer], most_off: float
+) -> list[AccountTransfer]:
+    """Those whose sum comes closest to the amount, if any come close enough."""
+
+    def off(some: tuple[AccountTransfer, ...]) -> int:
+        return abs(sum(transfer.amount for transfer in some) - amount)
+
+    groups = [
+        group
+        for size in range(1, len(transfers) + 1)
+        for group in combinations(transfers, size)
+        if off(group) <= most_off
+    ]
+    return list(min(groups, key=off)) if groups else []
 
 
 async def look_up(run: RunContext, ref: str) -> Transfer | None:

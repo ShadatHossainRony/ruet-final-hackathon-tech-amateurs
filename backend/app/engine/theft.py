@@ -60,7 +60,7 @@ from app.engine.judgement import (
 )
 from app.engine.learning import find_correction, note_use
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
-from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
+from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer, taken_with_it
 from app.engine.understanding import TRICKED
 from app.engine.words import in_words, taka
 from app.records.steps import add_step
@@ -114,6 +114,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
     if await close_if_followed(run, case, reported.ref):
         return False
     await check_police_reports(case.id, reported)
+    more = await _rest_of_the_theft(run, case, reported)
     now = run.clock.now()
 
     def spared(place: Place) -> str | None:
@@ -123,7 +124,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
 
     try:
         trail = await trace(
-            run, case, reported, lambda place: bool(spared(place) or honest_signs(place, now))
+            run, case, reported, lambda place: bool(spared(place) or honest_signs(place, now)), more
         )
     except CityError:
         # A temporary freeze at another bank must not end because this one is down.
@@ -136,7 +137,8 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
         title = f"We can't look at {account_id} now"
         await _note(run, case, title, "Its bank doesn't answer. We try again in a moment.")
         run.look_again(case.id, run.clock.seconds_per_minute)
-    judgement = await _decide(run, case, reported, trail)
+    taken = reported.amount + sum(transfer.amount for transfer in more)
+    judgement = await _decide(run, case, reported, trail, taken)
     if judgement and judgement.decision != "NO_FREEZE":
         await _watch(run, case, trail)
     if judgement and judgement.decision == "FREEZE":
@@ -147,7 +149,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
             else:
                 why = ""
                 if place.account.account_id != reported.to_account:
-                    why = f" Nobody reported this account. {what_speaks_for_it(place, now)}"
+                    why = f" The caller didn't name this account. {what_speaks_for_it(place, now)}"
                 await _freeze(run, case, place, why)
     if judgement is None or judgement.decision != "NO_FREEZE":
         await keep_freezes(run, case)  # otherwise a temporary freeze ends by itself
@@ -217,6 +219,35 @@ async def _find_missing_transfer(run: RunContext, case: Case) -> Transfer | None
     return found.transfer
 
 
+async def _rest_of_the_theft(run: RunContext, case: Case, reported: Transfer) -> list[Transfer]:
+    """Other payments that belong to it. Then all of them together are what was stolen."""
+    try:
+        said = (await everything_said(case.id)).amount_taka
+        more = await taken_with_it(run, reported, said)
+    except CityError:
+        return []  # the reported payment alone is enough to go on
+    total = reported.amount + sum(transfer.amount for transfer in more)
+    if more and case.stolen_amount != total:
+        case.stolen_amount = total
+        case.summary = (
+            f"A customer of {reported.from_bank} reports a theft of {taka(total)}, "
+            f"taken in {len(more) + 1} payments."
+        )
+        async with new_session.begin() as db:
+            await db.execute(
+                update(Case)
+                .where(Case.id == case.id)
+                .values(stolen_amount=total, summary=case.summary)
+            )
+        names = ", ".join(transfer.ref for transfer in more)
+        reason = (
+            f"They left {reported.from_account} within minutes of {reported.ref}, to people it "
+            f"never paid before. Together they make {taka(total)}."
+        )
+        await _note(run, case, f"The theft was more than one payment: also {names}", reason)
+    return more
+
+
 # The money
 
 
@@ -249,6 +280,8 @@ async def _save_trail(run: RunContext, case: Case, trail: Trail) -> None:
                 )
             if ref not in known:
                 to = "was taken out as cash" if transfer.to_account == CASH else "went on"
+                if ref in trail.also_taken:
+                    to = "also went"
                 where = "" if transfer.to_account == CASH else f" to {transfer.to_account}"
                 mixed = stolen < transfer.amount
                 await add_step(
@@ -334,7 +367,7 @@ async def _watch(run: RunContext, case: Case, trail: Trail) -> None:
 
 
 async def _decide(
-    run: RunContext, case: Case, reported: Transfer, trail: Trail
+    run: RunContext, case: Case, reported: Transfer, trail: Trail, taken: int
 ) -> Judgement | None:
     first = next((p for p in trail.places if p.account.account_id == reported.to_account), None)
     if first is None:
@@ -342,7 +375,7 @@ async def _decide(
         await _note(run, case, title, "The money was taken out as cash at once.")
         return None
     now = run.clock.now()
-    claim = await _claim(case.id, reported)
+    claim = await _claim(case.id, reported, taken)
     signs = [
         *signs_of_claim(claim, await _earlier_payments(run, reported)),
         *signs_of_account(first, now),
@@ -361,7 +394,7 @@ async def _decide(
     return judgement
 
 
-async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
+async def _claim(case_id: uuid.UUID, reported: Transfer, taken: int) -> Claim:
     async with new_session() as db:
         steps = await db.execute(
             select(CaseStep.kind, CaseStep.detail)
@@ -388,8 +421,7 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
         has_statement=bool(later),
         statement_is_clear=is_clear,
         contradicts_itself=bool(later) and later[-1]["contradicts_itself"],
-        agrees_with_record=bool(amount)
-        and abs(amount - reported.amount) <= reported.amount * MOST_DIFFERENCE,
+        agrees_with_record=bool(amount) and abs(amount - taken) <= taken * MOST_DIFFERENCE,
         is_about_own_money=is_about_own_money,
     )
 
