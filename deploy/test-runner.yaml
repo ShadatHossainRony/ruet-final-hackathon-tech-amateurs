@@ -1,0 +1,19 @@
+# The organizers' Test Runner on the server, to test the deployed system.
+#
+#   docker compose -f deploy/test-runner.yaml up -d
+#
+# It has no password, so it listens only inside the server. Open it through SSH:
+#   ssh -L 12028:127.0.0.1:12027 <user>@<server>     then http://localhost:12028
+
+name: test-runner
+
+services:
+  city:
+    image: naim145/byte-city-test-runner
+    ports: ["127.0.0.1:12027:12027"]
+    networks: [city]
+
+networks:
+  city:
+    name: golden-hour-city
+    external: true
