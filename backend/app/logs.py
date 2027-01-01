@@ -30,3 +30,5 @@ def setup_logging(level: str) -> None:
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True
+    # It writes a line for every request to the city. We record those in the case.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
