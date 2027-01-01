@@ -19,32 +19,45 @@ The addresses and logins are in our submission form, not in this repository.
 
 ```mermaid
 flowchart LR
-    city["Byte City<br/>customers and banks"]
-    people["Bank officers<br/>and admin"]
-    model["Claude Haiku 5.5<br/>through BD Tokens"]
+    customers["Customers"]
 
-    subgraph server["One server"]
-        web["Web server<br/>Caddy, HTTPS"]
-        events["Event API<br/>checks the key, saves"]
-        portal["Portal API<br/>checks who may see what"]
-        db[("PostgreSQL<br/>inbox, cases, records, documents")]
-        worker["Worker with the engine<br/>investigates, decides, acts"]
+    subgraph banks["Five banks of Byte City"]
+        direction LR
+        bcb["Byte City Bank"]
+        doel["Doel Wallet"]
+        neon["Neon Bank"]
+        ohb["Old Harbour Bank"]
+        sky["Skyline Bank"]
     end
 
-    city -- "events" --> web
-    people -- "pages" --> web
-    web --> events
-    web --> portal
-    events -- "save in the inbox" --> db
-    portal <--> db
-    db -- "events and open cases" --> worker
-    worker -- "steps and results" --> db
-    worker -- "look up, ask, freeze, release, close" --> city
-    city -- "bank documents" --> worker
-    worker <-- "text in, checked JSON out" --> model
+    subgraph server["Golden Hour, on one server"]
+        web["Caddy, HTTPS"]
+        pages["Bank portal<br/>and admin panel"]
+        api["API<br/>saves first, then answers"]
+        db[("PostgreSQL<br/>inbox, cases,<br/>records, documents")]
+        engine["Fraud detection<br/>engine"]
+    end
+
+    people["Bank officers<br/>and our admin"]
+    model["Claude Haiku 5.5<br/>through BD Tokens"]
+
+    customers -- "write to" --> banks
+    banks -- "events" --> web
+    people -- "sign in" --> web
+    web --> api
+    web --> pages
+    api <--> db
+    db <--> engine
+    engine <-- "reads text" --> model
+    engine -- "look up, ask, freeze, release, close" --> banks
+
+    classDef ours fill:#14213d,stroke:#14213d,color:#ffffff
+    classDef main fill:#f5a300,stroke:#b87a00,color:#14213d
+    class web,pages,api,db ours
+    class engine main
 ```
 
-The event API only saves an event and answers `200`. The worker does everything else. They are two containers of the same image and meet only in the database, so each can stop without the other.
+The event API only saves an event and answers `200`. The fraud detection engine does everything else, in its own process that we call the worker. They are two containers of the same image and meet only in the database, so each can stop without the other.
 
 ### A theft, from message to closed case
 
@@ -229,7 +242,16 @@ The tests need neither the city nor the model. You need [uv](https://docs.astral
 ### On a server
 The server needs Docker, open ports 80 and 443, an SSH key that lets you in, and a folder `~/golden-hour` with a `.env` that has the settings above. Your domain must point to it and stand at the top of `deploy/Caddyfile`. Caddy gets the HTTPS certificate by itself.
 
-**Deploy** from your own computer. Without a commit, the script takes `main` from GitHub. Connect once by SSH before, because it refuses an unknown server:
+**CI/CD** is in [`ci-cd.yml`](.github/workflows/ci-cd.yml). GitHub Actions checks every push and pull request: lint and tests of the backend on a real PostgreSQL, types and build of the pages. What reaches `main` and passes is deployed to the server with the script below, unless only documents changed. In the repository's settings, under `Secrets and variables` → `Actions`, it needs:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `DEPLOY_SERVER` | secret | `user@host` |
+| `DEPLOY_KEY` | secret | The private SSH key that may deploy |
+| `DEPLOY_HOST_KEY` | secret | The server's line from `known_hosts`, so that nobody can pretend to be it |
+| `AUTO_DEPLOY` | variable | `on`. With anything else, GitHub only checks. Switch it off while a run is being judged, because a deployment restarts the engine |
+
+**Deploy by hand** from your own computer. Without a commit, the script takes `main` from GitHub. Connect once by SSH before, because it refuses an unknown server:
 
 ```bash
 DEPLOY_SERVER=user@host DEPLOY_KEY=~/.ssh/key deploy/deploy.sh [commit]
@@ -298,6 +320,7 @@ backend/
     portal/, db/         routes and access rules of the front end, tables and migrations
   tests/                 tests on a real PostgreSQL
 frontend/src/            React pages for both front ends
+.github/workflows/       checks and deployment by GitHub Actions
 deploy/                  server: Compose file, Caddy, deploy script
 docs/                    design documents
 compose.yaml             everything for a laptop

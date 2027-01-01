@@ -8,32 +8,47 @@ This is the design that the code follows. Why we chose it, and what we rejected,
 
 ```mermaid
 flowchart LR
-    city["Byte City<br/>customers and banks"]
-    people["Bank officers<br/>and our admin"]
+    customers["Customers"]
 
-    subgraph vps["One server"]
-        caddy["Caddy<br/>HTTPS"]
-        web["React pages"]
-        api["API<br/>FastAPI"]
-        worker["Worker<br/>investigates and decides"]
-        db[("PostgreSQL<br/>inbox, cases, records")]
+    subgraph banks["Five banks of Byte City"]
+        direction LR
+        bcb["Byte City Bank"]
+        doel["Doel Wallet"]
+        neon["Neon Bank"]
+        ohb["Old Harbour Bank"]
+        sky["Skyline Bank"]
     end
 
+    subgraph server["Golden Hour, on one server"]
+        web["Caddy, HTTPS"]
+        pages["Bank portal<br/>and admin panel"]
+        api["API<br/>saves first, then answers"]
+        db[("PostgreSQL<br/>inbox, cases,<br/>records, documents")]
+        engine["Fraud detection<br/>engine"]
+    end
+
+    people["Bank officers<br/>and our admin"]
     model["Claude Haiku 5.5<br/>through BD Tokens"]
 
-    city -- "events" --> caddy
-    people --> caddy
-    caddy --> web
-    caddy --> api
-    api -- "save, then answer 200" --> db
-    worker <--> db
-    worker -- "look up, ask, freeze, close" --> city
-    worker -- "read, propose" --> model
+    customers -- "write to" --> banks
+    banks -- "events" --> web
+    people -- "sign in" --> web
+    web --> api
+    web --> pages
+    api <--> db
+    db <--> engine
+    engine <-- "reads text" --> model
+    engine -- "look up, ask, freeze, release, close" --> banks
+
+    classDef ours fill:#14213d,stroke:#14213d,color:#ffffff
+    classDef main fill:#f5a300,stroke:#b87a00,color:#14213d
+    class web,pages,api,db ours
+    class engine main
 ```
 
 Two ideas hold it together:
 
-- **The database is the only meeting point.** The API saves events, the worker handles them, the pages read the records. Each can stop and start without the others.
+- **The database is the only meeting point.** The API saves events, the fraud detection engine handles them in its own process (the worker), and the pages read the records. Each can stop and start without the others.
 - **The model reads and proposes. Code decides and acts.** No model answer reaches a bank before code has checked it.
 
 ## From message to frozen money
@@ -44,7 +59,7 @@ sequenceDiagram
     participant C as Byte City
     participant A as API
     participant D as Database
-    participant W as Worker
+    participant W as Fraud detection engine
     participant L as Model
 
     C->>A: MESSAGE
