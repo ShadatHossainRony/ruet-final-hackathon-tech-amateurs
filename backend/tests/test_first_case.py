@@ -155,7 +155,7 @@ def work(city, sql):
 def near_the_end(sql):
     """Moves the start back, so that 61 of the 65 minutes have passed."""
     return lambda: sql(
-        "update inbox_events set received_at = now() - interval '61 seconds' "
+        "update inbox_events set received_at = now() - interval '549 seconds' "
         "where kind = 'RUN_STARTED'"
     )
 
