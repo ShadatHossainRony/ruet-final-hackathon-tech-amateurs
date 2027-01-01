@@ -9,7 +9,7 @@ import pytest
 
 AT = "2027-01-01T22:50:00+06:00"
 STARTED = {"run_id": "R-1", "n": 5, "kind": "RUN_STARTED", "at": AT, "starts_at": AT,
-           "ends_at": "2027-01-01T23:55:00+06:00", "seconds_per_minute": 1.0}  # fmt: skip
+           "ends_at": "2027-01-01T23:55:00+06:00", "seconds_per_minute": 9.0}  # fmt: skip
 
 MESSAGE = {"run_id": "R-1", "n": 6, "kind": "MESSAGE", "at": "2027-01-01T22:56:00+06:00",
            "id": "MSG-1", "bank": "BCB", "text": "help", "transfer_ref": None,
@@ -75,7 +75,7 @@ def test_banks_connect_and_the_tokens_are_deleted(city, sql) -> None:
 
 def test_a_run_from_start_to_end(city, sql) -> None:
     work(city, joined(), STARTED, MESSAGE)
-    assert sql("select status, seconds_per_minute from runs") == [("RUNNING", 1)]
+    assert sql("select status, seconds_per_minute from runs") == [("RUNNING", 9)]
     assert sql("select message_id, customer_accounts from messages") == [("MSG-1", ["BC-1000"])]
     assert sql("select file_id, message_id from files") == [("F-1", "MSG-1")]
     work(city, ENDED)

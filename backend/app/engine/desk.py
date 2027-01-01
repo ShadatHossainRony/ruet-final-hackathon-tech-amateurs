@@ -19,7 +19,7 @@ from app.engine.intake import take_message
 
 log = logging.getLogger(__name__)
 
-AFTER_A_FAILURE = 5.0
+AFTER_A_FAILURE = 3.0
 
 Work = Callable[[RunContext, uuid.UUID], Awaitable[None]]
 

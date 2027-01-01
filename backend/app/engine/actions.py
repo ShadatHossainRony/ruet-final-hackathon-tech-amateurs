@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 OPEN = ("PLANNED", "UNKNOWN", "STARTED")
 # A result that is this late got lost on the way, so we ask for it.
+FREEZING_TAKES = timedelta(minutes=6)
 RESULT_IS_LATE = timedelta(minutes=2)
 
 
@@ -87,6 +88,13 @@ async def ask(run: RunContext, case: Case, info: str, title: str) -> bool:
 
 async def _send(run: RunContext, case: Case, action: Action) -> None:
     values: dict[str, Any] = {"attempts": action.attempts + 1}
+    async with new_session.begin() as db:
+        # If we crash while sending, nobody knows whether it arrived.
+        await db.execute(
+            update(Action)
+            .where(Action.id == action.id, Action.status == "PLANNED")
+            .values(status="UNKNOWN")
+        )
     try:
         started = await run.city.act(case.city_case_id, action.request, action.idempotency_key)
         values |= {
@@ -96,9 +104,11 @@ async def _send(run: RunContext, case: Case, action: Action) -> None:
             "reason": None,
         }
     except DidNotHappen as error:
-        values |= {"reason": error.code}
+        values |= {"status": "PLANNED", "reason": error.code}
+        run.look_again(case.id, run.clock.seconds_per_minute)
     except MaybeHappened as error:
         values |= {"status": "UNKNOWN", "reason": error.code}
+        run.look_again(case.id, run.clock.seconds_per_minute)
     except CityError as error:
         values |= {"status": "FAILED", "reason": error.code}
     async with new_session.begin() as db:
@@ -126,6 +136,10 @@ async def continue_open_actions(run: RunContext, case: Case) -> None:
 
 async def _find_out(run: RunContext, case: Case, action: Action) -> None:
     """Asking twice does no harm, except for a freeze: two would hold the money twice."""
+    if action.type in ("CONFIRM_FREEZE", "RELEASE_FREEZE"):
+        if not await _has_worked(run, action):
+            await _send(run, case, action)
+        return
     if action.type != "REQUEST_FREEZE":
         await _send(run, case, action)
         return
@@ -141,8 +155,30 @@ async def _find_out(run: RunContext, case: Case, action: Action) -> None:
         )
 
 
+async def _has_worked(run: RunContext, action: Action) -> bool:
+    """The freeze itself shows whether it was confirmed or released."""
+    known = await run.city.freeze(action.request["freeze_id"])
+    if action.type == "RELEASE_FREEZE":
+        worked = known.status == "RELEASED"
+    else:
+        worked = known.kind == "PERMANENT" and known.status == "ACTIVE"
+    if worked:
+        async with new_session.begin() as db:
+            saved = await db.get_one(Action, action.id, with_for_update=True)
+            if saved.status in OPEN:
+                await _apply(db, run, saved, {"status": "ACCEPTED"}, run.clock.now())
+    return worked
+
+
 async def _fetch_result(run: RunContext, action: Action) -> None:
     if action.city_action_id is None:
+        # The bank had the request on its list, but its result never came.
+        async with new_session.begin() as db:
+            await db.execute(
+                update(Action)
+                .where(Action.id == action.id, Action.status == "STARTED")
+                .values(status="UNKNOWN")
+            )
         return
     known = await run.city.action(action.city_action_id)
     if known.result is not None:
@@ -159,8 +195,14 @@ async def save_result(
         return
     if action.status in ("DONE", "FAILED"):
         return
-    failed = result.get("status") in ("REJECTED", "REFUSED")
     action.city_action_id = city_action_id
+    await _apply(db, run, action, result, at)
+
+
+async def _apply(
+    db: AsyncSession, run: RunContext, action: Action, result: dict[str, Any], at: datetime
+) -> None:
+    failed = result.get("status") in ("REJECTED", "REFUSED")
     action.result = result
     action.status = "FAILED" if failed else "DONE"
     action.reason = result.get("reason")
@@ -382,6 +424,7 @@ async def _requests_listed(
         theirs.remove(match)
         if match["status"] == "PENDING":
             request.status = "STARTED"  # its result finds it by case and type
+            request.ready_at = at + FREEZING_TAKES
             continue
         request.status = "DONE" if match["status"] == "ACCEPTED" else "FAILED"
         request.result, request.reason = match, match.get("reason")
