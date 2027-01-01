@@ -1,6 +1,6 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
-import { type Me, type Run, api, useApi } from "./api";
+import { ApiError, type Me, REFRESH_MS, type Run, api, useApi } from "./api";
 
 export const MeContext = createContext<Me | null>(null);
 
@@ -9,6 +9,23 @@ export function useMe(): Me {
   const me = useContext(MeContext);
   if (!me) throw new Error("useMe needs a signed-in person");
   return me;
+}
+
+/**
+ * Who is signed in, or null for nobody. Read again and again, so that an approval or a
+ * suspension shows without a reload.
+ */
+export function useWhoIsSignedIn() {
+  return useQuery<Me | null>({
+    queryKey: ["/auth/me"],
+    queryFn: () =>
+      api<Me>("/auth/me").catch((error) => {
+        // An answer, not a failure: after a failure the next try would empty the sign-in form.
+        if (error instanceof ApiError && error.status === 401) return null;
+        throw error;
+      }),
+    refetchInterval: REFRESH_MS,
+  });
 }
 
 export function useSignOut() {

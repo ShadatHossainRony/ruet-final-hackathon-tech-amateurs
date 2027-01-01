@@ -55,7 +55,7 @@ export function withParams(path: string, params: Record<string, string | undefin
   return filled.length ? `${path}?${new URLSearchParams(filled)}` : path;
 }
 
-const REFRESH_MS = 3000;
+export const REFRESH_MS = 3000;
 
 /** Reads a path, and reads it again every few seconds if `live`. */
 export function useApi<T>(path: string, live = false) {
