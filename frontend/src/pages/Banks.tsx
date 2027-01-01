@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type BankStatus, api, useApi } from "../api";
 import { Badge, Loaded, PageTitle } from "../parts";
-import { dateAndTime } from "../words";
+import { dateAndTime, say } from "../words";
 
 export function Banks() {
   const banks = useApi<BankStatus[]>("/admin/banks", true);
@@ -34,6 +34,9 @@ export function Banks() {
                     ? button("Suspend", `/admin/banks/${bank.id}/suspend`)
                     : button("Approve", `/admin/banks/${bank.id}/approve`)}
                 </header>
+                <p className="soft">
+                  {say(bank.connection).text}, {bank.open_cases} open {bank.open_cases === 1 ? "case" : "cases"}
+                </p>
                 {bank.officers.length === 0 && <p className="state">No officers yet.</p>}
                 <ul className="rows">
                   {bank.officers.map((officer) => (

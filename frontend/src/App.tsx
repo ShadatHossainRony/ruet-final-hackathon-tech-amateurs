@@ -3,12 +3,15 @@ import { ApiError, type Me, useApi } from "./api";
 import { Loaded } from "./parts";
 import { Shell } from "./Shell";
 import { MeContext } from "./session";
+import { Activity } from "./pages/Activity";
 import { AnsweredMessages } from "./pages/AnsweredMessages";
 import { Banks } from "./pages/Banks";
 import { CasePage } from "./pages/CasePage";
 import { Cases } from "./pages/Cases";
+import { Costs } from "./pages/Costs";
 import { Documents } from "./pages/Documents";
 import { Freezes } from "./pages/Freezes";
+import { Notices } from "./pages/Notices";
 import { Closed, SignIn, SignUp } from "./pages/SignIn";
 
 export function App() {
@@ -36,7 +39,15 @@ export function App() {
                 <Route path="/freezes" element={<Freezes />} />
                 <Route path="/messages" element={<AnsweredMessages />} />
                 <Route path="/documents" element={<Documents />} />
-                {person.role === "ADMIN" && <Route path="/banks" element={<Banks />} />}
+                {person.role === "ADMIN" ? (
+                  <>
+                    <Route path="/activity" element={<Activity />} />
+                    <Route path="/costs" element={<Costs />} />
+                    <Route path="/banks" element={<Banks />} />
+                  </>
+                ) : (
+                  <Route path="/notices" element={<Notices />} />
+                )}
                 <Route path="*" element={<Navigate to="/cases" replace />} />
               </Route>
             </Routes>

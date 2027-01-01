@@ -194,6 +194,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Overview */
+        get: operations["get_overview_api_admin_overview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/failures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Failures
+         * @description The newest failures of each kind.
+         */
+        get: operations["get_failures_api_admin_failures_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Costs */
+        get: operations["get_costs_api_admin_costs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs": {
         parameters: {
             query?: never;
@@ -373,6 +427,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Notices */
+        get: operations["list_notices_api_notices_get"];
+        put?: never;
+        /** Add Notice */
+        post: operations["add_notice_api_notices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notices/{notice_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace Notice */
+        put: operations["replace_notice_api_notices__notice_id__put"];
+        post?: never;
+        /** Remove Notice */
+        delete: operations["remove_notice_api_notices__notice_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -429,6 +519,13 @@ export interface components {
             portal_status_at: string | null;
             /** Officers */
             officers: components["schemas"]["Officer"][];
+            /**
+             * Connection
+             * @enum {string}
+             */
+            connection: "CONNECTED" | "JOINING" | "NOT_IN_RUN";
+            /** Open Cases */
+            open_cases: number;
         };
         /** CaseDetail */
         CaseDetail: {
@@ -571,6 +668,59 @@ export interface components {
             /** Closed At */
             closed_at: string | null;
         };
+        /** CostOfCase */
+        CostOfCase: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** City Case Id */
+            city_case_id: string | null;
+            /** Run */
+            run: string;
+            /** Summary */
+            summary: string | null;
+            /** Calls */
+            calls: number;
+            /** Cost Usd */
+            cost_usd: string;
+        };
+        /** CostOfPurpose */
+        CostOfPurpose: {
+            /** Purpose */
+            purpose: string;
+            /** Model */
+            model: string;
+            /** Calls */
+            calls: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Cost Usd */
+            cost_usd: string;
+        };
+        /**
+         * Costs
+         * @description The total is always the sum of all cases and of the calls without a case.
+         */
+        Costs: {
+            /** Total Usd */
+            total_usd: string;
+            /** Calls */
+            calls: number;
+            /** Without Case Usd */
+            without_case_usd: string;
+            /** Calls Without Case */
+            calls_without_case: number;
+            /** Calls Of Unknown Cost */
+            calls_of_unknown_cost: number;
+            /** By Purpose */
+            by_purpose: components["schemas"]["CostOfPurpose"][];
+            /** By Case */
+            by_case: components["schemas"]["CostOfCase"][];
+        };
         /**
          * DocumentName
          * @description Without an id we don't have the document, and the page shows no link.
@@ -668,6 +818,31 @@ export interface components {
              * Format: date-time
              */
             city_at: string;
+        };
+        /** Failure */
+        Failure: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "EVENT" | "ACTION" | "MODEL_CALL";
+            /** What */
+            what: string;
+            /** Status */
+            status: string;
+            /** Reason */
+            reason: string | null;
+            /** Attempts */
+            attempts: number;
+            /** Run */
+            run: string | null;
+            /** Case Id */
+            case_id: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
         };
         /** FileName */
         FileName: {
@@ -794,6 +969,32 @@ export interface components {
              */
             city_at: string;
         };
+        /** NoticeForm */
+        NoticeForm: {
+            /** Title */
+            title: string;
+            /** Text */
+            text: string;
+        };
+        /** NoticeRow */
+        NoticeRow: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Text */
+            text: string;
+            /** Written By */
+            written_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** Officer */
         Officer: {
             /**
@@ -812,6 +1013,29 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** Overview */
+        Overview: {
+            /** Messages */
+            messages: number;
+            /** Answered Without Case */
+            answered_without_case: number;
+            /** Cases By Status */
+            cases_by_status: {
+                [key: string]: number;
+            };
+            /** Cases By Outcome */
+            cases_by_outcome: {
+                [key: string]: number;
+            };
+            /** Stolen */
+            stolen: number;
+            /** Frozen */
+            frozen: number;
+            /** Waiting Events */
+            waiting_events: number;
+            /** Failures */
+            failures: number;
         };
         /**
          * Place
@@ -1244,6 +1468,99 @@ export interface operations {
             };
         };
     };
+    get_overview_api_admin_overview_get: {
+        parameters: {
+            query?: {
+                run?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Overview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_failures_api_admin_failures_get: {
+        parameters: {
+            query?: {
+                run?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Failure"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_costs_api_admin_costs_get: {
+        parameters: {
+            query?: {
+                run?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Costs"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_runs_api_runs_get: {
         parameters: {
             query?: never;
@@ -1536,6 +1853,123 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_notices_api_notices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeRow"][];
+                };
+            };
+        };
+    };
+    add_notice_api_notices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NoticeForm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_notice_api_notices__notice_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                notice_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NoticeForm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoticeRow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_notice_api_notices__notice_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                notice_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

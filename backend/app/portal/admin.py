@@ -12,7 +12,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 
-from app.db.models import Bank, User
+from app.db.models import Bank, Case, CaseBank, Run, RunBank, User
 from app.errors import not_found
 from app.portal.access import Database
 
@@ -35,6 +35,8 @@ class BankStatus(BaseModel):
     portal_status: str
     portal_status_at: datetime | None
     officers: list[Officer]
+    connection: Literal["CONNECTED", "JOINING", "NOT_IN_RUN"]  # in the newest run
+    open_cases: int
 
 
 @router.get("/banks")
@@ -45,7 +47,7 @@ async def list_banks(db: Database) -> list[BankStatus]:
     ):
         officers[user.bank_id].append(Officer.model_validate(user))
     return [
-        describe(bank, officers[bank.id])
+        await describe(db, bank, officers[bank.id])
         for bank in await db.scalars(select(Bank).order_by(Bank.name))
     ]
 
@@ -70,13 +72,27 @@ async def reject_officer(user_id: uuid.UUID, db: Database) -> Officer:
     return await set_officer_status(db, user_id, "REJECTED")
 
 
-def describe(bank: Bank, officers: list[Officer]) -> BankStatus:
+async def describe(db: Database, bank: Bank, officers: list[Officer]) -> BankStatus:
+    newest_run = select(Run.id).order_by(Run.created_at.desc()).limit(1).scalar_subquery()
+    joined = await db.scalar(
+        select(RunBank).where(RunBank.run_id == newest_run, RunBank.bank_id == bank.id)
+    )
+    connection = "NOT_IN_RUN"
+    if joined:
+        connection = "CONNECTED" if joined.connected_at else "JOINING"
+    open_cases = await db.scalar(
+        select(func.count(CaseBank.case_id.distinct()))
+        .join(Case, Case.id == CaseBank.case_id)
+        .where(CaseBank.bank_id == bank.id, Case.run_id == newest_run, Case.status != "CLOSED")
+    )
     return BankStatus(
         id=bank.id,
         name=bank.name,
         portal_status=bank.portal_status,
         portal_status_at=bank.portal_status_at,
         officers=officers,
+        connection=connection,
+        open_cases=open_cases or 0,
     )
 
 
@@ -93,7 +109,7 @@ async def set_bank_status(
     officers = await db.scalars(
         select(User).where(User.bank_id == bank.id).order_by(User.created_at)
     )
-    return describe(bank, [Officer.model_validate(user) for user in officers])
+    return await describe(db, bank, [Officer.model_validate(user) for user in officers])
 
 
 async def set_officer_status(

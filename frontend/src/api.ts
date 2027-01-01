@@ -13,6 +13,10 @@ export type AnsweredMessage = Schemas["AnsweredMessage"];
 export type DocumentRow = Schemas["DocumentRow"];
 export type DocumentText = Schemas["DocumentText"];
 export type BankStatus = Schemas["BankStatus"];
+export type Notice = Schemas["NoticeRow"];
+export type Overview = Schemas["Overview"];
+export type Failure = Schemas["Failure"];
+export type CostReport = Schemas["Costs"];
 
 export class ApiError extends Error {
   constructor(
@@ -24,9 +28,12 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+/** With a body it is a POST, unless the caller names another method. */
+export async function api<T>(path: string, body?: unknown, method: Method = body === undefined ? "GET" : "POST"): Promise<T> {
   const response = await fetch(`/api${path}`, {
-    method: body === undefined ? "GET" : "POST",
+    method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

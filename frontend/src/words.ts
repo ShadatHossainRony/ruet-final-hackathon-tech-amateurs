@@ -52,11 +52,16 @@ const WORDS: Record<string, Word> = {
   DONE: word("Done", "good"),
   FAILED: word("Failed", "bad"),
   UNKNOWN: word("No answer yet", "wait"),
+  INVALID: word("Unusable answer", "bad"),
+  TIMEOUT: word("Too slow", "bad"),
   // Portal access
   NONE: word("Nobody signed up"),
   PENDING: word("Waits for approval", "wait"),
   APPROVED: word("Approved", "good"),
   SUSPENDED: word("Suspended", "bad"),
+  CONNECTED: word("In the run", "good"),
+  JOINING: word("Joining the run", "wait"),
+  NOT_IN_RUN: word("Not in the run"),
 };
 
 /** A code that we don't know still has to be readable. */
@@ -76,6 +81,9 @@ export const BANKS: Record<string, string> = {
 const taka = new Intl.NumberFormat("en-IN");
 export const money = (amount: number | null) =>
   amount === null ? "Not known yet" : `${taka.format(amount)} Tk`;
+
+/** One call costs far less than a cent. */
+export const dollars = (amount: string | number) => `$${Number(amount).toFixed(4)}`;
 
 // Byte City lives in Bangladesh time, wherever the officer sits.
 const zone = { timeZone: "Asia/Dhaka", hour12: false } as const;

@@ -9,13 +9,19 @@ const PAGES = [
   ["/messages", "Answered messages"],
   ["/documents", "Bank documents"],
 ] as const;
+const FOR_ADMINS = [
+  ["/activity", "Activity"],
+  ["/costs", "Costs"],
+  ["/banks", "Banks and people"],
+] as const;
+const FOR_OFFICERS = [["/notices", "Notices"]] as const;
 
 export function Shell() {
   const me = useMe();
   const signOut = useSignOut();
   const runs = useRuns();
   const [params, setParams] = useSearchParams();
-  const pages = me.role === "ADMIN" ? [...PAGES, ["/banks", "Banks and people"] as const] : PAGES;
+  const pages = [...PAGES, ...(me.role === "ADMIN" ? FOR_ADMINS : FOR_OFFICERS)];
   // The chosen run stays chosen on the next page.
   const search = params.has("run") ? `?run=${params.get("run")}` : "";
 

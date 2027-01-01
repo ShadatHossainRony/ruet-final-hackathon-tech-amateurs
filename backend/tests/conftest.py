@@ -84,3 +84,15 @@ def sql(client: TestClient, database: str):
 
     yield run
     engine.dispose()
+
+
+@pytest.fixture
+def sample(client: TestClient) -> None:
+    from app.db.session import new_session
+    from app.sample_data import fill
+
+    async def run() -> None:
+        async with new_session.begin() as db:
+            await fill(db)
+
+    client.portal.call(run)

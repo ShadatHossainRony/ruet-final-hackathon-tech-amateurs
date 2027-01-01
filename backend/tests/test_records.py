@@ -18,18 +18,6 @@ PHONES = ["01711-223344", "01711223344", "01XXX-720455", "০১৮১১-৫৫
 
 
 @pytest.fixture
-def sample(client: TestClient) -> None:
-    from app.db.session import new_session
-    from app.sample_data import fill
-
-    async def run() -> None:
-        async with new_session.begin() as db:
-            await fill(db)
-
-    client.portal.call(run)
-
-
-@pytest.fixture
 def officer(client: TestClient, admin: Person, sample: None):
     def of(bank: str) -> Person:
         person = sign_up(client, bank)
