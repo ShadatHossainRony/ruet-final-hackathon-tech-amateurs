@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import File, InboxEvent, Message, Run, RunBank
+from app.documents.rules import save_rule_change
 from app.engine.context import RunContext
 
 log = logging.getLogger(__name__)
@@ -96,9 +97,14 @@ async def save_files(
         )
 
 
+async def rule_change(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
+    await save_rule_change(db, run.city, event)
+
+
 HANDLERS: dict[str, Handler] = {
     "BANK_JOINED": bank_joined,
     "RUN_STARTED": run_started,
     "RUN_ENDED": run_ended,
     "MESSAGE": message,
+    "RULE_CHANGE": rule_change,
 }

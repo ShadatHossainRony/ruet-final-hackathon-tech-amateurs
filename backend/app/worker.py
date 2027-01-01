@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.db.models import Heartbeat
 from app.db.session import engine, new_session
+from app.documents.library import keep_library
 from app.engine import loop
 from app.logs import setup_logging
 
@@ -51,6 +52,7 @@ async def main() -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(keep_beating(stop))
         tasks.create_task(loop.run(stop))
+        tasks.create_task(keep_library(stop))
     await engine.dispose()
     log.info("Worker stopped")
 

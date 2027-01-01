@@ -64,6 +64,27 @@ class Account(BaseModel):
     own_freezes: list[Freeze] = []
 
 
+class CityFile(BaseModel):
+    """Always a PDF."""
+
+    id: str
+    name: str
+    url: str
+
+
+class BankDocument(BaseModel):
+    """Either a text in `body`, or a PDF in `attachment`."""
+
+    id: str
+    issuer: str
+    title: str
+    issued: date
+    effective: date
+    replaces: str | None
+    body: str | None
+    attachment: CityFile | None
+
+
 class Started(BaseModel):
     action_id: str
     ready_at: datetime

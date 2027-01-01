@@ -6,7 +6,7 @@ import { dateAndTime } from "./words";
 const PAGES = [
   ["/cases", "Cases"],
   ["/freezes", "Freezes"],
-  ["/messages", "Answered messages"],
+  ["/messages", "Messages without a case"],
   ["/documents", "Bank documents"],
 ] as const;
 const FOR_ADMINS = [

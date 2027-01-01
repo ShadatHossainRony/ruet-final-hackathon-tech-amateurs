@@ -8,8 +8,8 @@ export function AnsweredMessages() {
   const messages = useApi<AnsweredMessage[]>(withParams("/messages", { run: run?.id }), live);
   return (
     <>
-      <PageTitle title="Answered messages">
-        <p className="soft">Questions and other messages that didn't need a case</p>
+      <PageTitle title="Messages without a case">
+        <p className="soft">Answered questions, and messages that still wait</p>
       </PageTitle>
       <Loaded query={messages} empty="No such messages in this run.">
         {(list) => (

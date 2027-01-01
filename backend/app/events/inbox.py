@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import InboxEvent, Run, RunBank
+from app.records.codes import hide_code
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +57,8 @@ async def save_event(session: AsyncSession, event: dict[str, Any]) -> bool:
     payload = dict(event)
     if event["kind"] == "BANK_JOINED":
         await _keep_token(session, run.id, event["bank"], payload.pop("token"))
+    if event["kind"] == "ACTION_RESULT":
+        payload["result"] = hide_code(event["result"])
     session.add(
         InboxEvent(
             run_id=run.id,
