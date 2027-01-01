@@ -101,7 +101,8 @@ Many cases run side by side. One that waits for a caller or a bank holds up nobo
 - **Wait:** not enough points yet, and the caller has not told us how it happened. We watch the account meanwhile.
 - **Don't freeze:** everything else. The case stays open until shortly before the run ends, because new facts can change the decision.
 - **Honest shops and agents** with steady income are never frozen, whatever the points say. Tracing stops at them too.
-- **Accounts further down the trail** are judged for themselves, because nobody reported them. A business, or somebody the payer had paid before, is left alone, unless the money rushes through their account as well.
+- **One theft can be several payments,** and the caller may name only one. We look for the others: within 30 minutes, to people they never paid before, and only if together they make the amount the caller speaks of. If the caller gives no amount, only the same sum again within ten minutes counts.
+- **Accounts further down the trail,** and the receivers of such other payments, are judged for themselves, because nobody reported them. A business, or somebody the payer had paid before, is left alone, unless the money rushes through their account as well.
 - **If we were wrong,** we ask the bank to release our own freeze as soon as the signs turn against a theft.
 
 The code is in [`judgement.py`](backend/app/engine/judgement.py), [`tracing.py`](backend/app/engine/tracing.py) and [`theft.py`](backend/app/engine/theft.py).
