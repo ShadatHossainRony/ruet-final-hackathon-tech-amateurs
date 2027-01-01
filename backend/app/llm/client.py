@@ -156,12 +156,11 @@ async def _ask(request: LLMRequest, deadline: float) -> list[_Attempt]:
             break
         if attempt.model_is_broken:
             _resting_until[model] = time.monotonic() + REST_OF_A_BROKEN_MODEL
-        if backup and (attempt.model_is_broken or attempt.status == "TIMEOUT"):
+        if backup and attempt.status in ("ERROR", "TIMEOUT"):
             model = backup.pop()
-            continue
-        if not attempt.worth_repeating:
+        elif not attempt.worth_repeating:
             break
-        if attempt.status == "INVALID":
+        elif attempt.status == "INVALID":
             messages = _messages(request) + _ask_for_correction(attempt)
         await asyncio.sleep(min(attempt.wait_s, max(0, deadline - time.monotonic())))
     return attempts
