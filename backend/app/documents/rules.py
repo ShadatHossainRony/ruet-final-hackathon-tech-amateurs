@@ -11,7 +11,8 @@ from sqlalchemy.orm import defer
 from app.city.client import CityClient
 from app.city.models import BankDocument
 from app.db.models import Document, DocumentWithdrawal, Freeze, InboxEvent
-from app.documents.library import save_document
+from app.db.session import new_session
+from app.documents.library import NOT_READ_YET, save_document, save_new_rule
 
 CITY_OFFICE = "CITY"
 CITY_TIME = timezone(timedelta(hours=6))
@@ -25,6 +26,9 @@ async def documents_in_force(
 
     Only the bank itself and the City Banking Office can make rules for it. A document
     from anybody else has no force, whatever it says about itself.
+
+    A document that a bank sent during this run counts at once, because the old one is
+    already withdrawn.
     """
     found = await db.scalars(
         select(Document)
@@ -32,7 +36,10 @@ async def documents_in_force(
         .where(
             or_(Document.run_id.is_(None), Document.run_id == run_id),
             Document.issuer.in_((bank_id, CITY_OFFICE)),
-            Document.effective <= at.astimezone(CITY_TIME).date(),
+            or_(
+                Document.run_id.is_not(None),
+                Document.effective <= at.astimezone(CITY_TIME).date(),
+            ),
         )
         .order_by(Document.effective.desc(), Document.issued.desc(), Document.document_id)
     )
@@ -53,11 +60,11 @@ async def documents_in_force(
     ]
 
 
-async def save_rule_change(db: AsyncSession, city: CityClient, event: InboxEvent) -> None:
+async def save_rule_change(db: AsyncSession, event: InboxEvent) -> None:
     """The new document, the old one's end, and the freezes that need a new confirmation."""
     payload, run_id = event.payload, event.run_id
     document = BankDocument.model_validate(payload["document"])
-    await save_document(db, city, document, run_id)
+    await save_new_rule(db, document, run_id)
     await db.execute(
         insert(DocumentWithdrawal)
         .values(
@@ -77,3 +84,33 @@ async def save_rule_change(db: AsyncSession, city: CityClient, event: InboxEvent
         )
         .values(status="UNDER_REVIEW")
     )
+
+
+async def runs_with_unread_rules(db: AsyncSession, run_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    found = await db.scalars(
+        select(Document.run_id).where(
+            Document.run_id.in_(run_ids), Document.content_hash == NOT_READ_YET
+        )
+    )
+    return set(found)
+
+
+async def read_new_rules(run_id: uuid.UUID, city: CityClient) -> None:
+    """Downloads and reads the PDFs that a rule change brought. The event says where they are."""
+    async with new_session() as db:
+        unread = set(
+            await db.scalars(
+                select(Document.document_id).where(
+                    Document.run_id == run_id, Document.content_hash == NOT_READ_YET
+                )
+            )
+        )
+        events = await db.scalars(
+            select(InboxEvent.payload).where(
+                InboxEvent.run_id == run_id, InboxEvent.kind == "RULE_CHANGE"
+            )
+        )
+        documents = [BankDocument.model_validate(payload["document"]) for payload in events]
+    for document in documents:
+        if document.id in unread:
+            await save_document(city, document, run_id)

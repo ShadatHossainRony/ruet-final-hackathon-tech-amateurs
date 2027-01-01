@@ -26,10 +26,16 @@ from app.db.models import (
 )
 from app.errors import not_found
 from app.portal.access import Database, Viewer, WithAccess
-from app.portal.case_list import CaseSummary, find_cases, masks_for, may_see
+from app.portal.case_list import (
+    CaseSummary,
+    complained_about,
+    find_cases,
+    masks_for,
+    may_see,
+)
 from app.portal.corrections import Answer, CorrectionRow, describe_correction
 from app.portal.documents import DocumentName, names_of_documents
-from app.portal.freezes import FreezeRow, describe_freeze
+from app.portal.freezes import FreezeRow, describe_freeze, rules_of
 
 router = APIRouter()
 
@@ -67,6 +73,7 @@ class StepAction(BaseModel):
     type: str
     bank_id: str | None
     status: str
+    attempts: int
     ready_at: datetime | None
     reason: str | None
 
@@ -142,9 +149,6 @@ async def get_case(case_id: uuid.UUID, viewer: WithAccess, db: Database) -> Case
     summary = summaries[0]
     case = await db.get_one(Case, case_id)
     links, links_elsewhere = await _links(db, viewer, case_id)
-    freezes = await db.scalars(
-        select(Freeze).where(Freeze.case_id == case_id).order_by(Freeze.freeze_id)
-    )
     # These two texts are written for the caller and the caller's bank.
     for_callers_bank = viewer.bank_id is None or "VICTIM" in summary.our_role
     detail = CaseDetail(
@@ -154,12 +158,31 @@ async def get_case(case_id: uuid.UUID, viewer: WithAccess, db: Database) -> Case
         messages=await _messages(db, viewer, case),
         steps=await _steps(db, viewer, case),
         evidence=await _evidence(db, viewer, case),
-        freezes=[describe_freeze(freeze, summary.run) for freeze in freezes],
+        freezes=await _freezes(db, case, summary.run),
         links=links,
         links_at_other_banks=links_elsewhere,
     )
     masks = await masks_for(db, viewer, [case_id])
     return masks[case_id].clean(detail)
+
+
+async def _freezes(db: Database, case: Case, run_name: str) -> list[FreezeRow]:
+    """Of a complaint also the freeze it is about, without naming the case that made it."""
+    freezes = (
+        await db.scalars(
+            select(Freeze)
+            .join(Case, Case.id == case.id)
+            .where(or_(Freeze.case_id == Case.id, complained_about()))
+            .order_by(Freeze.freeze_id)
+        )
+    ).all()
+    rules = await rules_of(db, freezes)
+    return [
+        describe_freeze(freeze, run_name, rules.get(freeze.id)).model_copy(
+            update={"case_id": case.id}
+        )
+        for freeze in freezes
+    ]
 
 
 def _owns(viewer: Viewer, bank_id: str | None) -> bool:
@@ -232,6 +255,7 @@ async def _steps(db: Database, viewer: Viewer, case: Case) -> list[Step]:
                 type=action.type,
                 bank_id=action.bank_id,
                 status=action.status,
+                attempts=action.attempts,
                 ready_at=action.ready_at,
                 reason=action.reason,
             )

@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests.test_loop import AT, STARTED, work
+from tests.test_loop import AT, STARTED, handle, work
 
 NIGHT = datetime.fromisoformat("2027-01-01T23:10:00+06:00")
 SCAN = (Path(__file__).parent / "files" / "text_bangla.pdf").read_bytes()
@@ -152,6 +152,75 @@ def test_which_documents_count(sql, run_id) -> None:
     assert in_force(run_id, at=after_midnight)[0] == "LATER"
 
 
+def test_a_rule_of_tonight_counts_before_its_day(sql, run_id) -> None:
+    load(PretendedLibrary(document("OLD")))
+    sql(
+        "insert into documents (run_id, document_id, issuer, title, issued, effective, replaces,"
+        " body, extraction_method, content_hash) values (:run, 'TONIGHT', 'NEON', '', '2027-01-01',"
+        " '2027-01-02', 'OLD', 'text', 'ORIGINAL', 'x')",
+        run=run_id,
+    )
+    assert in_force(run_id) == ["TONIGHT"]
+
+
+def test_messages_go_on_while_a_scan_is_read(sql, monkeypatch) -> None:
+    """And nobody uses a rule of that bank before it is read."""
+    from app.documents import library
+    from app.documents.freeze_rules import rules_of
+
+    city = PretendedLibrary()
+    change = {"run_id": "R-1", "n": 1, "kind": "RULE_CHANGE", "at": AT, "bank": "NEON",
+              "withdrawn": "OLD", "document": document("TONIGHT", pdf=True),
+              "freezes_under_review": []}  # fmt: skip
+    extract_pdf = library.extract_pdf
+    seen = []
+
+    async def use(engine) -> None:
+        may_go_on = asyncio.Event()
+
+        async def slow(pdf):
+            await may_go_on.wait()
+            return await extract_pdf(pdf)
+
+        monkeypatch.setattr(library, "extract_pdf", slow)
+        await asyncio.wait_for(engine.handle_new_events(), 5)
+        [run] = engine._runs.values()
+        seen.append(await rules_of(run.run_id, "NEON", NIGHT))
+        run.look_again("case", 100)
+        may_go_on.set()
+        while not run.is_due("case"):  # the cases wake when the text is there
+            await asyncio.sleep(0.01)
+        for task in list(engine._reading):
+            task.cancel()
+
+    handle(city, change, use)
+    assert seen == [None]
+    assert sql("select status from inbox_events") == [("DONE",)]
+    assert sql("select length(body) > 50 from documents") == [(True,)]
+
+
+def test_a_wrong_key_is_named_in_the_log(sql, monkeypatch, caplog) -> None:
+    from app.city.client import new_connection
+    from app.documents import library
+
+    city = PretendedLibrary(document("T-1"))
+    city.broken_answers = 1
+    monkeypatch.setattr(library, "TRY_AGAIN_AFTER", 0.01)
+    monkeypatch.setattr(
+        library, "new_connection", lambda: new_connection(httpx.MockTransport(city))
+    )
+
+    async def run() -> None:
+        from app.db.session import engine
+
+        await asyncio.wait_for(library.keep_library(asyncio.Event()), 10)
+        await engine.dispose()
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "WRONG_KEY (status 401)" in caplog.text and "CITY_KEY" in caplog.text
+
+
 @pytest.mark.parametrize("pdf", [False, True])
 def test_a_rule_change_counts_only_in_its_run(sql, pdf: bool) -> None:
     city = PretendedLibrary(document("OLD"))
@@ -172,6 +241,10 @@ def test_a_rule_change_counts_only_in_its_run(sql, pdf: bool) -> None:
     work(city, change)
 
     assert in_force(run_id) == ["TONIGHT"]
+    assert sql("select body <> '' from documents where run_id is not null") == [(not pdf,)]
+    if pdf:
+        work(city, catch_up=True)  # as after a restart
+        assert sql("select length(body) > 50 from documents where run_id is not null") == [(True,)]
     other = sql("insert into runs (source_id, city_run_id) values ('test', 'R-2') returning id")
     assert in_force(other[0][0]) == ["OLD"]
     assert sql("select status from freezes order by freeze_id") == [

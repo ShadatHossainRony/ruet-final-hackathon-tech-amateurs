@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.city.client import CityClient, CityLibrary, new_connection
+from app.city.errors import CityError
 from app.city.models import BankDocument
 from app.db.models import Document
 from app.db.session import new_session
@@ -19,6 +20,7 @@ from app.extraction.pdf import extract_pdf
 log = logging.getLogger(__name__)
 
 TRY_AGAIN_AFTER = 30
+NOT_READ_YET = b""  # in place of the hash of a PDF that we only know about
 
 
 async def keep_library(stop: asyncio.Event) -> None:
@@ -27,6 +29,13 @@ async def keep_library(stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
                 return await load_library(connection)
+            except CityError as error:
+                log.warning(
+                    "Could not load the library: the city answered %s (status %s). "
+                    "Check CITY_URL and CITY_KEY. Trying again",
+                    error.code,
+                    error.status,
+                )
             except Exception as error:  # the engine must go on without the library
                 log.warning("Could not load the library: %s. Trying again", type(error).__name__)
             try:
@@ -41,30 +50,57 @@ async def load_library(connection: httpx.AsyncClient) -> None:
     changed = 0
     for document in documents:
         # One by one, so that a restart continues where we stopped.
-        async with new_session.begin() as db:
-            changed += await save_document(db, city, document)
+        changed += await save_document(city, document)
     log.info("The library has %s documents, %s of them new or changed", len(documents), changed)
 
 
 async def save_document(
-    db: AsyncSession,
-    city: CityClient | CityLibrary,
-    document: BankDocument,
-    run_id: uuid.UUID | None = None,
+    city: CityClient | CityLibrary, document: BankDocument, run_id: uuid.UUID | None = None
 ) -> bool:
-    """With a run, the document counts only there. Returns False if we already had it."""
+    """With a run, the document counts only there. Returns False if we already had it.
+
+    A scan takes up to 40 seconds, and no transaction is open meanwhile.
+    """
     pdf = await city.download(document.attachment.url) if document.attachment else None
-    content_hash = hashlib.sha256(document.model_dump_json().encode() + (pdf or b"")).digest()
+    content_hash = _hash(document, pdf)
     same_place = Document.run_id.is_(None) if run_id is None else Document.run_id == run_id
-    known_hash = await db.scalar(
-        select(Document.content_hash).where(Document.document_id == document.id, same_place)
-    )
+    async with new_session() as db:
+        known_hash = await db.scalar(
+            select(Document.content_hash).where(Document.document_id == document.id, same_place)
+        )
     if known_hash == content_hash:
         return False
 
     body, method = document.body or "", "ORIGINAL"
     if pdf is not None:
         body, method = await _read(document.id, pdf)
+    async with new_session.begin() as db:
+        await _store(db, document, run_id, body, method, content_hash, pdf)
+    return True
+
+
+async def save_new_rule(db: AsyncSession, document: BankDocument, run_id: uuid.UUID) -> None:
+    """Without reading a PDF. Until somebody has read it, we don't freeze under these rules."""
+    if document.attachment:
+        await _store(db, document, run_id, "", "TEXT_LAYER", NOT_READ_YET)
+    else:
+        body = document.body or ""
+        await _store(db, document, run_id, body, "ORIGINAL", _hash(document, None))
+
+
+def _hash(document: BankDocument, pdf: bytes | None) -> bytes:
+    return hashlib.sha256(document.model_dump_json().encode() + (pdf or b"")).digest()
+
+
+async def _store(
+    db: AsyncSession,
+    document: BankDocument,
+    run_id: uuid.UUID | None,
+    body: str,
+    method: str,
+    content_hash: bytes,
+    pdf: bytes | None = None,
+) -> None:
     content = {
         "issuer": document.issuer,
         "title": document.title,
@@ -87,7 +123,6 @@ async def save_document(
             set_=content,
         )
     )
-    return True
 
 
 async def _read(document_id: str, pdf: bytes) -> tuple[str, str]:

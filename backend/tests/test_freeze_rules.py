@@ -132,7 +132,10 @@ class Model:
 
 @pytest.fixture
 def model(monkeypatch) -> Model:
+    from app.documents import freeze_rules
     from app.llm import client
+
+    freeze_rules._not_before.clear()
 
     model = Model()
     monkeypatch.setattr(client, "complete", model.complete)
@@ -302,3 +305,47 @@ def test_without_the_model_there_is_no_plan(add_document, model, run_id, case_id
     add_document("T-1", TEXT)
     model.answers = [None]
     assert ask(lambda: plan_freeze(run_id, case_id, "NB-1000", 500, EVENING)) == [[]]
+
+
+def test_a_failed_reading_is_not_paid_again_at_once(add_document, model, run_id, monkeypatch):
+    from app.documents import freeze_rules
+
+    add_document("T-1", TEXT)
+    model.answers = [None]
+    read = lambda: freeze_rules.rules_of(run_id, "NEON", EVENING)  # noqa: E731
+    assert ask(read, read) == [None, None]
+    assert len(model.requests) == 1
+    later = freeze_rules.time.monotonic() + 61
+    monkeypatch.setattr(freeze_rules.time, "monotonic", lambda: later)
+    assert ask(read) != [None]
+
+
+def test_one_slow_bank_does_not_hold_up_another(add_document, model, run_id) -> None:
+    from app.documents import freeze_rules
+
+    add_document("T-1", TEXT)
+
+    async def read_while_another_bank_is_read():
+        async with freeze_rules._one_at_a_time["SKY"]:
+            return await asyncio.wait_for(freeze_rules.rules_of(run_id, "NEON", EVENING), 5)
+
+    assert ask(read_while_another_bank_is_read) != [None]
+
+
+def test_the_rule_that_replaced_the_old_one_comes_first(add_document, model, sql, run_id, case_id):
+    from app.documents.freeze_check import plan_confirmation
+
+    add_document("T-1", TEXT)
+    add_document("T-2", TEXT + " ")
+    add_document("T-3", TEXT + "  ", run=run_id)
+    sql("insert into document_withdrawals values (:run, 'T-GONE', 'T-2', now())", run=run_id)
+    sql("insert into document_withdrawals values (:run, 'T-X', 'T-3', now())", run=run_id)
+    ready, report = need("TRACE"), need("POLICE_REPORT")
+    model.answers = [form(rule("T-1", needs=[ready]), rule("T-2", needs=[ready, report]))]
+    about = (run_id, case_id, "NB-1000", 9_500)
+    [gone, unknown] = ask(
+        lambda: plan_confirmation(*about, "T-GONE", EVENING),
+        lambda: plan_confirmation(*about, "T-NOWHERE", EVENING),
+    )
+    assert [(plan.basis, plan.is_ready) for plan in gone] == [("T-2", False), ("T-1", True)]
+    assert [plan.basis for plan in unknown] == ["T-1", "T-2"]

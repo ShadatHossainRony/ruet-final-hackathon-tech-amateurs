@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -61,6 +63,7 @@ def work(city: PretendedCity, *events: dict, catch_up: bool = False) -> None:
             engine = Engine(connection)
             if catch_up:
                 await engine.catch_up()
+                await asyncio.gather(*engine._reading)
             await engine.handle_new_events()
         await database_engine.dispose()
 
@@ -139,3 +142,128 @@ def test_city_time() -> None:
     assert clock.at(real + timedelta(seconds=90)) == start + timedelta(minutes=10)
     assert clock.at(real + timedelta(hours=5)) == clock.ends_at
     assert clock.at(real - timedelta(seconds=9)) == start
+
+
+def handle(city: PretendedCity, event: dict, use) -> None:
+    """Saves the event and runs `use` with an engine that has not handled it yet."""
+    from app.city.client import new_connection
+    from app.db.session import engine as database_engine
+    from app.db.session import new_session
+    from app.engine.loop import Engine
+    from app.events.inbox import save_event
+
+    async def run() -> None:
+        async with new_session.begin() as db:
+            await save_event(db, event)
+        async with new_connection(httpx.MockTransport(city)) as connection:
+            await use(Engine(connection))
+        await database_engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_a_bank_is_asked_until_the_run_starts(city, sql) -> None:
+    city.down = 100
+    work(city, joined())
+    sql("update inbox_events set attempts = 20, locked_until = null")
+    work(city)
+    [(status, seconds)] = sql(
+        "select status, extract(epoch from locked_until - now()) from inbox_events"
+    )
+    assert status == "NEW" and seconds <= 5
+    sql("update inbox_events set locked_until = null")
+    sql("update runs set status = 'RUNNING'")
+    work(city)
+    assert sql("select status from inbox_events") == [("FAILED",)]
+
+
+def test_an_event_is_not_lost_when_the_database_fails(city, sql, monkeypatch) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from app.engine import loop
+
+    async def broken(*_) -> None:
+        raise OperationalError("update", {}, Exception("gone"))
+
+    city.down = 1
+
+    async def use(engine) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "_try_later", broken)
+            with pytest.raises(OperationalError):
+                await engine.handle_new_events()
+        await engine.handle_new_events()
+
+    handle(city, joined(), use)
+    assert sql("select status from inbox_events") == [("DONE",)]
+
+
+def test_a_case_wakes_only_after_the_commit(city, sql, monkeypatch) -> None:
+    from app.engine import loop
+
+    case_id, seen = uuid.uuid4(), []
+
+    async def handler(db, run, event) -> None:
+        run.look_again(case_id, 100)
+        run.wake(case_id)
+        seen.append(run.is_due(case_id))
+
+    monkeypatch.setitem(loop.HANDLERS, "RUN_ENDED", handler)
+
+    async def use(engine) -> None:
+        await engine.handle_new_events()
+        seen.extend(run.is_due(case_id) for run in engine._runs.values())
+
+    handle(city, ENDED, use)
+    assert seen == [False, True]
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(10, 10), (-10, 2), (None, 2)])
+def test_the_clock_only_moves_forward_to_the_time_of_the_city(minutes, expected) -> None:
+    from app.city.errors import CityError
+    from app.engine.clock import Clock
+    from app.engine.context import RunContext, correct_clock
+
+    start = datetime(2027, 1, 1, 16, 50, tzinfo=UTC)
+    two_minutes_ago = datetime.now(UTC) - timedelta(seconds=18)
+
+    class City:
+        async def run(self):
+            if minutes is None:
+                raise CityError(500, "CITY_ERROR", "...")
+            return SimpleNamespace(at=start + timedelta(minutes=minutes))
+
+    run = RunContext(run_id=uuid.uuid4(), name="R-1", city=City())
+    run.clock = Clock(start, start + timedelta(minutes=65), two_minutes_ago, 9)
+    asyncio.run(correct_clock(run))
+    passed = (run.clock.now() - start).total_seconds() / 60
+    assert passed == pytest.approx(expected, abs=0.2)
+
+
+@pytest.mark.parametrize(("limit", "finished"), [(5, [True]), (0.05, [])])
+def test_running_work_may_finish_before_the_worker_stops(sql, monkeypatch, limit, finished) -> None:
+    from app.db.session import engine as database_engine
+    from app.engine import loop
+
+    done = []
+
+    async def case_work() -> None:
+        await asyncio.sleep(0.4)
+        done.append(True)
+
+    async def start(self) -> None:
+        if not self.desk._tasks and not done:
+            self.desk._tasks["case"] = task = asyncio.create_task(case_work())
+            task.add_done_callback(lambda _: self.desk._tasks.pop("case"))
+
+    monkeypatch.setattr(loop.Engine, "start_due_work", start)
+    monkeypatch.setattr(loop, "SECONDS_TO_FINISH", limit)
+
+    async def run() -> None:
+        stop = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.1, stop.set)
+        await asyncio.wait_for(loop.run(stop), 10)
+        await database_engine.dispose()
+
+    asyncio.run(run())
+    assert done == finished

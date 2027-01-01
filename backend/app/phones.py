@@ -3,7 +3,8 @@
 import re
 from collections.abc import Callable
 
-_SEPARATOR = r"[\s().-]{0,2}"
+# Also dashes of other lengths, and characters that nobody sees, such as a zero-width space.
+_SEPARATOR = r"[\s().,/_+\-\u2010-\u2015\u2212\u00ad\u200b-\u200f\u2060\ufeff]{0,3}"
 # The city writes some phones with hidden digits, such as 01XXX-220871.
 # \d also matches Bangla digits, but the fixed digits need both forms.
 _PHONE = re.compile(

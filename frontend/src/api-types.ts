@@ -641,16 +641,22 @@ export interface components {
             stolen: number | null;
             /** Frozen */
             frozen: number;
+            /** Disputed */
+            disputed: number | null;
             /** Banks */
             banks: string[];
             /** Our Role */
             our_role: string[];
             /** Attention */
-            attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "WORK_FAILED" | "UNSURE")[];
+            /** Waits For Caller */
+            waits_for_caller: boolean;
             /** Linked Cases */
             linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
+            /** Calls Of Unknown Cost */
+            calls_of_unknown_cost: number;
             /**
              * Opened At
              * Format: date-time
@@ -738,16 +744,22 @@ export interface components {
             stolen: number | null;
             /** Frozen */
             frozen: number;
+            /** Disputed */
+            disputed: number | null;
             /** Banks */
             banks: string[];
             /** Our Role */
             our_role: string[];
             /** Attention */
-            attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE")[];
+            attention: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "WORK_FAILED" | "UNSURE")[];
+            /** Waits For Caller */
+            waits_for_caller: boolean;
             /** Linked Cases */
             linked_cases: number;
             /** Cost Usd */
             cost_usd: string;
+            /** Calls Of Unknown Cost */
+            calls_of_unknown_cost: number;
             /**
              * Opened At
              * Format: date-time
@@ -954,7 +966,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "EVENT" | "ACTION" | "MODEL_CALL";
+            kind: "EVENT" | "ACTION" | "MODEL_CALL" | "CASE_WORK";
             /** What */
             what: string;
             /** Status */
@@ -1021,8 +1033,7 @@ export interface components {
             kind: string;
             /** Status */
             status: string;
-            /** Basis */
-            basis: string | null;
+            rule: components["schemas"]["DocumentName"] | null;
             /** Expires At */
             expires_at: string | null;
         };
@@ -1043,6 +1054,8 @@ export interface components {
              * @enum {string}
              */
             worker: "ok" | "late" | "unknown";
+            /** Rules */
+            rules: string;
             /** Commit */
             commit: string;
         };
@@ -1115,8 +1128,7 @@ export interface components {
             kind: string;
             /** Status */
             status: string;
-            /** Basis */
-            basis: string | null;
+            rule: components["schemas"]["DocumentName"] | null;
             /** Expires At */
             expires_at: string | null;
             /** City Case Id */
@@ -1387,6 +1399,8 @@ export interface components {
             bank_id: string | null;
             /** Status */
             status: string;
+            /** Attempts */
+            attempts: number;
             /** Ready At */
             ready_at: string | null;
             /** Reason */
@@ -1894,7 +1908,7 @@ export interface operations {
             query?: {
                 run?: string | null;
                 status?: ("OPEN" | "WAITING" | "CLOSED") | null;
-                attention?: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "UNSURE") | null;
+                attention?: ("FREEZE_ENDS_SOON" | "RULE_CHANGED" | "ACTION_FAILED" | "WORK_FAILED" | "UNSURE") | null;
             };
             header?: never;
             path?: never;

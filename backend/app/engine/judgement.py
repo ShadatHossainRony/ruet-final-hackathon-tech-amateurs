@@ -41,6 +41,7 @@ class Claim:
 
     story: str
     has_statement: bool = False
+    statement_is_clear: bool = True
     contradicts_itself: bool = False
     agrees_with_record: bool = False
 
@@ -68,7 +69,7 @@ def signs_of_claim(claim: Claim, earlier_payments: int | None) -> list[Sign]:
         signs.append(Sign("STORY", 1, "the amount in the message agrees with the record"))
     if claim.contradicts_itself:
         signs.append(Sign("STORY", -2, "the statement contradicts the message"))
-    elif claim.has_statement and claim.story in TRICKED:
+    elif claim.has_statement and claim.statement_is_clear and claim.story in TRICKED:
         signs.append(Sign("STORY", 1, "the statement supports the message"))
     if earlier_payments == 0:
         signs.append(Sign("RELATIONSHIP", 1, "the two accounts never dealt before"))
@@ -143,9 +144,35 @@ def honest_signs(place: Place, now: datetime) -> list[Sign]:
     steady = len(busy) >= 4 and latest <= 3 * median(busy)
     if account.type == "BUSINESS" and steady:
         return [Sign("HONEST", -3, "it is a business with steady income over months")]
-    if account.type == "AGENT" and steady:
+    passes_on = sum(month.money_out > 0 for month in account.monthly) >= 4
+    if account.type == "AGENT" and steady and passes_on:
         return [Sign("HONEST", -2, "it is an agent, where money always goes in and out")]
     return []
+
+
+def why_spared(place: Place, now: datetime) -> str | None:
+    """Money that was spent honestly is not frozen at the person who earned it.
+
+    For accounts after the first one. Nobody reported them, so they need a sign of their own.
+    """
+    if honest_signs(place, now):
+        return "It behaves like an honest shop or agent, with steady income over months."
+    if any(sign.points > 1 for sign in [*_flow(place, now), *_network(place)]):
+        return None
+    if place.account.type == "BUSINESS":
+        return "It is a business that may have sold something honestly."
+    if _was_paid_before(place):
+        return "The same payer had paid it before, like rent or a salary."
+    return None
+
+
+def _was_paid_before(place: Place) -> bool:
+    payers = {t.other for t in place.transfers if t.ref in place.arrivals and t.other}
+    return any(
+        (t.ref in place.arrivals and t.dealt_before)
+        or (t.dir == "IN" and t.other in payers and t.at < place.first_arrival)
+        for t in place.transfers
+    )
 
 
 def sign_of_correction(bank_id: str, right_answer: str) -> Sign:
@@ -157,7 +184,8 @@ def sign_of_correction(bank_id: str, right_answer: str) -> Sign:
 
 def judge(signs: list[Sign], has_statement: bool) -> Judgement:
     points = sum(sign.points for sign in signs)
-    families = {sign.family for sign in signs if sign.points > 0}
+    # An officer's word changes how sure we are, but it is no sign in this case.
+    families = {sign.family for sign in signs if sign.points > 0} - {"OFFICER"}
     is_honest = any(sign.family == "HONEST" for sign in signs)
     if points >= ENOUGH and len(families) >= 2 and not is_honest:
         confidence = "HIGH" if points >= CERTAIN else "MEDIUM"

@@ -6,11 +6,12 @@ to release it, because thieves own accounts too.
 
 import logging
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.city.errors import CityError
@@ -39,9 +40,10 @@ from app.engine.answers import (
 )
 from app.engine.closing import close
 from app.engine.context import RunContext
-from app.engine.judgement import Sign, day_of, honest_signs, sign_of_correction
+from app.engine.judgement import TOO_LITTLE, Sign, day_of, honest_signs, sign_of_correction
 from app.engine.learning import find_correction, note_use
 from app.engine.tracing import Arrival, Place
+from app.engine.transfers import REPORTED
 from app.engine.words import (
     NOT_CONFIRMED,
     NOT_RELEASED,
@@ -62,12 +64,17 @@ SIM_IS_NEW = timedelta(hours=72)
 # Asking, comparing and releasing still have to fit into the run.
 TIME_TO_FINISH = timedelta(minutes=15)
 SECONDS_BETWEEN_TRIES = 10
+MOST_NUMBERS = 5
+NOT_SUPPORTED = "The records don't support a release."
 HOLDS = ("STARTING", "ACTIVE", "UNDER_REVIEW")
 
 _ABOUT_ACTIVITY = re.compile(
     r"ordinary activity|usual (monthly|total|largest)|স্বাভাবিক লেনদেন|releasing a freeze|ফ্রিজ তুলে",
     re.IGNORECASE,
 )
+
+LONGEST_MEMO = 60
+_ORDERS = re.compile(r"ignore|instruct|system|verdict|supported|release|freeze", re.IGNORECASE)
 
 COMPARE = """A bank froze money in a customer's account. The customer explains where the money
 came from. Compare the explanation with the bank's records. The records are right. The bank's
@@ -103,8 +110,19 @@ async def work_on_complaint(run: RunContext, case: Case) -> None:
     async with new_session() as db:
         message = await first_message(db, case.id)
     claims = await everything_said(case.id)
-    others = [id_ for id_ in claims.account_ids if id_ not in message.customer_accounts]
-    if claims.about == "SOMEONE_ELSES_ACCOUNT" or others:
+    # Before anything else, because a released freeze can't be found any more.
+    releases = await actions_of(case.id, "RELEASE_FREEZE")
+    if releases:
+        await _after_the_release(run, case, claims.language, releases[-1])
+        return
+    is_for_others = claims.about == "SOMEONE_ELSES_ACCOUNT"
+    found = None
+    if not is_for_others:
+        found = await _find_frozen(run, message.customer_accounts, claims.amount_taka)
+    # An owner may also name the account that paid them. That is no question about it.
+    named = await _accounts_in_the_message(case.id)
+    others = [id_ for id_ in named if id_ not in message.customer_accounts]
+    if found is None and (is_for_others or others):
         proven = await _prove_identity(run, case, others[0]) if others else False
         if proven is None:
             return  # waiting for the caller
@@ -117,14 +135,7 @@ async def work_on_complaint(run: RunContext, case: Case) -> None:
                 "The caller has not shown that the account is theirs.",
             )
             return
-    # Before anything else, because a released freeze can't be found any more.
-    releases = await actions_of(case.id, "RELEASE_FREEZE")
-    if releases:
-        await _after_the_release(run, case, claims.language, releases[-1])
-        return
-    accounts = others[:1] or message.customer_accounts
-
-    found = await _find_frozen(run, accounts, claims.amount_taka)
+        found = await _find_frozen(run, others[:1], claims.amount_taka)
     if found is None:
         await _refuse(
             run, case, claims.language, NOTHING_FROZEN, "We see no freeze on the caller's accounts."
@@ -144,6 +155,17 @@ async def work_on_complaint(run: RunContext, case: Case) -> None:
         ):
             return
     await _decide(run, case, message, claims.language, found, explanation)
+
+
+async def _accounts_in_the_message(case_id: uuid.UUID) -> list[str]:
+    async with new_session() as db:
+        detail = await db.scalar(
+            select(CaseStep.detail)
+            .where(CaseStep.case_id == case_id, CaseStep.kind == "MESSAGE")
+            .order_by(CaseStep.id)
+            .limit(1)
+        )
+    return detail["understood"]["account_ids"]
 
 
 async def _is_promised(case: Case) -> bool:
@@ -211,11 +233,11 @@ def is_proven(
 def count_known_facts(answer: str, transfers: list[AccountTransfer]) -> int:
     """How many real transfers the answer names, by amount or by the other account."""
     numbers, text = numbers_in(answer), answer.upper()
-    return sum(
-        str(transfer.amount) in numbers or bool(transfer.other and transfer.other in text)
-        for transfer in transfers
-        if transfer.amount >= 100
-    )
+    if len(numbers) > MOST_NUMBERS:
+        return 0  # somebody is guessing
+    amounts = {str(transfer.amount) for transfer in transfers if transfer.amount >= 100}
+    others = {transfer.other for transfer in transfers if transfer.other}
+    return len(amounts & numbers) + sum(other in text for other in others)
 
 
 # What is frozen?
@@ -320,6 +342,7 @@ async def _save_what_we_found(run: RunContext, case: Case, found: Frozen) -> Non
             city_at=run.clock.now(),
             reason=f"The money came with {payment.ref}." if payment else None,
             uncertainty=None if payment else "We can't see which payment was frozen.",
+            detail={"freeze_id": freeze.freeze_id},
             evidence_ids=[account.account_id, *([payment.ref] if payment else [])],
         )
 
@@ -335,13 +358,21 @@ async def _decide(
     found: Frozen,
     explanation: str | None,
 ) -> None:
+    if decided := await _last_decision(case.id):  # closing failed, or the release was not sent
+        if decided.detail["decision"] == "RELEASE":
+            await _ask_for_release(run, case, language, found, decided.reason or "")
+        else:
+            await _refuse(run, case, language, NOT_CONFIRMED, NOT_SUPPORTED)
+        return
     now = run.clock.now()
-    is_reported = await _is_reported(run, found.account.account_id)
+    is_reported, was_reached = await _reports_of(run, found.account.account_id)
     verdict, comparison = await _compare(run, case, message, found, explanation)
     if verdict is None and _has_time(run):
         run.look_again(case.id, SECONDS_BETWEEN_TRIES)
         return
     signs = signs_of_records(found, is_reported, now)
+    if was_reached and not is_reported:
+        signs.append(Sign("NETWORK", -3, "stolen money of another case reached this account"))
     if verdict == "SUPPORTED":
         signs.append(Sign("STORY", 2, "the records support the explanation"))
     elif verdict == "CONTRADICTED":
@@ -358,7 +389,7 @@ async def _decide(
         releases, points = _adds_up(signs, is_possible)
     title = f"{'Release' if releases else 'Keep'} the freeze {found.freeze.freeze_id}"
     reason = "; ".join(f"{sign.text} ({sign.points:+})" for sign in signs) or "no signs"
-    reason = f"{reason[:1].upper()}{reason[1:]}. Total {points}. {comparison}"
+    reason = f"{reason[:1].upper()}{reason[1:]}. Total {points}."
     async with new_session.begin() as db:
         step_id = await add_step(
             db,
@@ -370,7 +401,12 @@ async def _decide(
             uncertainty=None
             if verdict in ("SUPPORTED", "CONTRADICTED")
             else "The records don't settle it.",
-            detail={"decision": "RELEASE" if releases else "REFUSE_RELEASE", "points": points},
+            bank_id=found.account.bank,
+            detail={
+                "decision": "RELEASE" if releases else "REFUSE_RELEASE",
+                "points": points,
+                "comparison": comparison,  # in the words of the model, so only for this bank
+            },
             features=_features(found, signs, releases),
             evidence_ids=[
                 found.account.account_id,
@@ -383,7 +419,7 @@ async def _decide(
         is_sure = verdict in ("SUPPORTED", "CONTRADICTED")
         saved.confidence = "LOW" if not is_sure else "MEDIUM" if 0 <= points < 5 else "HIGH"
     if not releases:
-        await _refuse(run, case, language, NOT_CONFIRMED, "The records don't support a release.")
+        await _refuse(run, case, language, NOT_CONFIRMED, NOT_SUPPORTED)
         return
     await _ask_for_release(run, case, language, found, reason)
 
@@ -405,30 +441,51 @@ def _features(found: Frozen, signs: list[Sign], releases: bool) -> dict[str, Any
     }
 
 
-async def _is_reported(run: RunContext, account_id: str) -> bool:
-    """By a theft report that we believe. A liar can't keep somebody's money frozen."""
+async def _last_decision(case_id: uuid.UUID) -> CaseStep | None:
     async with new_session() as db:
-        cases = await db.scalars(
-            select(CaseTransfer.case_id)
+        return await db.scalar(
+            select(CaseStep)
+            .where(CaseStep.case_id == case_id, CaseStep.kind == "DECISION")
+            .order_by(CaseStep.id.desc())
+            .limit(1)
+        )
+
+
+def _was_a_mistake(decided: CaseStep | None) -> bool:
+    """Being unsure about a theft is no reason to let its money go."""
+    if decided is None or decided.detail["decision"] != "NO_FREEZE":
+        return False
+    return decided.detail["points"] <= TOO_LITTLE
+
+
+async def _reports_of(run: RunContext, account_id: str) -> tuple[bool, bool]:
+    """Whether a theft that we believe names this account, and whether its money came here.
+
+    A liar can't keep somebody's money frozen. And who got the money later may be honest.
+    """
+    is_named = was_reached = False
+    async with new_session() as db:
+        rows = await db.execute(
+            select(CaseTransfer.case_id, Evidence.info)
             .join(Case, Case.id == CaseTransfer.case_id)
+            .outerjoin(
+                Evidence,
+                (Evidence.case_id == CaseTransfer.case_id)
+                & (Evidence.evidence_id == CaseTransfer.ref),
+            )
             .where(
                 Case.run_id == run.run_id,
                 Case.kind == "THEFT",
                 CaseTransfer.to_account == account_id,
                 CaseTransfer.stolen > 0,
             )
-            .distinct()
         )
-        for case_id in cases:
-            detail = await db.scalar(
-                select(CaseStep.detail)
-                .where(CaseStep.case_id == case_id, CaseStep.kind == "DECISION")
-                .order_by(CaseStep.id.desc())
-                .limit(1)
-            )
-            if detail is None or detail["decision"] != "NO_FREEZE":
-                return True
-    return False
+        found = list(rows)
+    for case_id, info in found:
+        if not _was_a_mistake(await _last_decision(case_id)):
+            is_named = is_named or info == REPORTED
+            was_reached = True
+    return is_named, was_reached
 
 
 def signs_of_records(found: Frozen, is_reported: bool, now: datetime) -> list[Sign]:
@@ -475,7 +532,7 @@ async def _compare(
     """A verdict with its reason. None if the model didn't answer."""
     lines = [
         f"{transfer.at:%Y-%m-%d} {transfer.dir} {transfer.amount} Tk, other side "
-        f"{transfer.other or 'unknown'}, note: {transfer.memo or '-'}"
+        f"{transfer.other or 'unknown'}, note: {_harmless(transfer.memo)}"
         for transfer in found.transfers[-60:]
     ]
     payment = found.payment
@@ -491,6 +548,7 @@ async def _compare(
             message.body,
             "We asked where the money came from. The customer answered:",
             explanation or "(no answer)",
+            *await _papers(case.id),
         ]
     )
     result = await llm.complete(
@@ -506,6 +564,23 @@ async def _compare(
     if result.status != "OK":
         return None, "Nobody could compare the explanation with the records."
     return result.data["verdict"], result.data["reason"]
+
+
+def _harmless(memo: str | None) -> str:
+    """The payer writes the note, and might write to us. A usual note is short."""
+    if not memo:
+        return "-"
+    return "(left out)" if len(memo) > LONGEST_MEMO or _ORDERS.search(memo) else memo
+
+
+async def _papers(case_id: uuid.UUID) -> list[str]:
+    async with new_session() as db:
+        texts = await db.scalars(
+            select(Evidence.body)
+            .where(Evidence.case_id == case_id, Evidence.kind == "FILE", Evidence.body != "")
+            .limit(2)
+        )
+        return [f"A file from the customer. It is a claim too:\n{text[:1500]}" for text in texts]
 
 
 async def _guides(run: RunContext, bank_id: str) -> list[str]:
@@ -613,17 +688,19 @@ async def _refuse(run: RunContext, case: Case, language: str, say: Say, reason: 
     )
 
 
-async def find_released(run: RunContext, account_id: str) -> bool:
-    """Money that was released with good reason is not frozen again."""
+async def find_released(run: RunContext, account_id: str, arrived: datetime) -> bool:
+    """Money that was released with good reason is not frozen again. New money may be."""
     async with new_session() as db:
-        return bool(
-            await db.scalar(
-                select(Freeze.id)
-                .where(
-                    Freeze.run_id == run.run_id,
-                    Freeze.account_id == account_id,
-                    Freeze.status == "RELEASED",
-                )
-                .limit(1)
+        released_at = await db.scalar(
+            select(func.max(CaseStep.city_at))
+            .join(Action, Action.id == CaseStep.action_id)
+            .join(Freeze, Freeze.freeze_id == Action.request["freeze_id"].astext)
+            .where(
+                Freeze.run_id == run.run_id,
+                Freeze.account_id == account_id,
+                Freeze.status == "RELEASED",
+                Action.type == "RELEASE_FREEZE",
+                CaseStep.kind == "RESULT",
             )
         )
+    return released_at is not None and released_at >= arrived

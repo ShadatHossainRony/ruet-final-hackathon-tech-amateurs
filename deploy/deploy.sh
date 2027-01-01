@@ -24,7 +24,20 @@ git archive --format=tar "$commit" backend frontend deploy |
   export GIT_COMMIT=$commit
   compose() { docker compose --env-file .env -f \"\$1/deploy/compose.yaml\" \"\${@:2}\"; }
 
+  # Migrations only go forward, so this is the way back. The first time there is no database.
+  backup() {
+    mkdir -p backups
+    chmod 700 backups
+    file=backups/\$(date -u +%Y%m%d-%H%M%S)-before-$commit.sql.gz
+    compose current up -d --wait db
+    (umask 077; compose current exec -T db pg_dump -U postgres golden_hour </dev/null | gzip >\"\$file.part\")
+    mv \"\$file.part\" \"\$file\"
+    ls -1t backups/*.sql.gz | tail -n +6 | xargs -r rm -f
+    echo \"Saved the database in \$file\"
+  }
+
   compose next build --quiet
+  if [ -d current ]; then backup; fi
   compose next run --rm -T api alembic upgrade head
   rm -rf previous; if [ -d current ]; then mv current previous; fi; mv next current
   compose current up -d --wait --wait-timeout 90 --remove-orphans

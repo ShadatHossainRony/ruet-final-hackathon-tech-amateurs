@@ -10,7 +10,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from app.db.models import Action, Bank, CaseTransfer, Evidence
+from app.db.models import Action, Bank, CaseTransfer, DocumentWithdrawal, Evidence
 from app.db.session import new_session
 from app.documents.freeze_rules import BankRules, EvidenceKind, FreezeRule, Need, rules_of
 from app.documents.rules import CITY_TIME
@@ -58,13 +58,15 @@ async def plan_freeze(
 async def plan_confirmation(
     run_id: uuid.UUID, case_id: uuid.UUID, account_id: str, amount: int, basis: str, at: datetime
 ) -> list[Plan]:
-    """How to make a freeze permanent. `basis` is the document that it was made under."""
+    """How to make a freeze permanent. `basis` is the document that it was made under.
+
+    If that one is gone, the ways under the document that replaced it come first.
+    """
     rules = await rules_of(run_id, await _bank_of(account_id), at)
     if rules is None:
         return []
-    return ways_to_confirm(
-        rules, amount, basis, await _evidence(case_id, account_id, only_stolen=True)
-    )
+    have = await _evidence(case_id, account_id, only_stolen=True)
+    return ways_to_confirm(rules, amount, basis, have, await _successor(run_id, basis))
 
 
 async def plan_release(
@@ -101,7 +103,9 @@ def ways_to_freeze(
     return sorted(plans, key=lambda plan: (_effort(plan), plan.not_covered, plan.kind))
 
 
-def ways_to_confirm(rules: BankRules, amount: int, basis: str, have: Have) -> list[Plan]:
+def ways_to_confirm(
+    rules: BankRules, amount: int, basis: str, have: Have, successor: str | None = None
+) -> list[Plan]:
     same = [rule for rule in rules.freezes if rule.basis == basis]
     # If the document is gone, the freeze must meet one of the rules that count now.
     plans = [
@@ -113,7 +117,8 @@ def ways_to_confirm(rules: BankRules, amount: int, basis: str, have: Have) -> li
         )
         for rule in same or rules.freezes
     ]
-    return sorted(plans, key=_effort)
+    # Another rule may be about something else, so what replaced the old one comes first.
+    return sorted(plans, key=lambda plan: (plan.basis != successor, _effort(plan)))
 
 
 def _compare(needs: list[Need], amount: int, have: Have) -> dict[str, list]:
@@ -155,6 +160,21 @@ async def _bank_of(account_id: str) -> str:
                 select(Bank.id).where(func.starts_with(account_id, Bank.account_prefix))
             )
         ).one()
+
+
+async def _successor(run_id: uuid.UUID, document_id: str) -> str | None:
+    """What replaced this document tonight. That one may have been replaced again."""
+    async with new_session() as db:
+        rows = await db.execute(
+            select(DocumentWithdrawal.document_id, DocumentWithdrawal.replaced_by).where(
+                DocumentWithdrawal.run_id == run_id
+            )
+        )
+        replaced_by = {old: new for old, new in rows}
+    newest = None
+    while document_id in replaced_by:
+        newest = document_id = replaced_by.pop(document_id)
+    return newest
 
 
 async def _was_asked(case_id: uuid.UUID, account_id: str) -> bool:

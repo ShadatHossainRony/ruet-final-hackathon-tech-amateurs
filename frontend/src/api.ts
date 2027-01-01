@@ -60,6 +60,9 @@ export function withParams(path: string, params: Record<string, string | undefin
   return filled.length ? `${path}?${new URLSearchParams(filled)}` : path;
 }
 
+/** A list of the server stops here. */
+export const MOST_ROWS = 200;
+
 export const REFRESH_MS = 3000;
 
 /**

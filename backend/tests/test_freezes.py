@@ -283,9 +283,15 @@ def bank_rule(monkeypatch):
     monkeypatch.setattr(freeze_check, "rules_of", rules_of)
     monkeypatch.setattr(theft, "rules_of", rules_of)
 
-    def add(document_id: str, rule: dict, bank: str = "NEON") -> None:
+    def add(
+        document_id: str, *rules: dict, bank: str = "NEON", release: list | None = None
+    ) -> None:
         known[bank] = BankRules.model_validate(
-            {"freezes": [rule | {"basis": document_id}], "release": None, "channels": []}
+            {
+                "freezes": [{"basis": document_id} | rule for rule in rules],
+                "release": release and {"document": document_id, "needs": release},
+                "channels": [],
+            }
         )
 
     return add
@@ -413,12 +419,14 @@ def test_a_freeze_without_its_confirmation_is_renewed(city, model, work, bank_ru
     assert city.closed == []
 
 
-def test_the_same_refused_request_is_not_sent_for_ever(city, model, work, bank_rule) -> None:
+def test_the_same_refused_request_is_not_sent_again(city, model, work, bank_rule, sql) -> None:
     bank_rule("X-1", rule())
     refused = {"status": "REJECTED", "reason": "BASIS_INVALID"}
     city.results = {"REQUEST_FREEZE": [refused] * 9}
     work(joined(), STARTED, message(), rounds=8)
-    assert len(city.requests("REQUEST_FREEZE")) == 3
+    assert len(city.requests("REQUEST_FREEZE")) == 1
+    notes = sql("select title from case_steps where title like 'We can''t freeze%'")
+    assert notes == [("We can't freeze the money on NB-2000 yet",)]
 
 
 def test_a_lost_answer_is_looked_up_before_asking_again(city, model, work, bank_rule, sql) -> None:

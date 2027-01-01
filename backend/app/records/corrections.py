@@ -11,23 +11,30 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Correction, CorrectionUse
+from app.db.models import CaseStep, Correction, CorrectionUse
 
-MUST_MATCH = ("decision", "case_kind")
+MUST_MATCH = ("case_kind",)
+NOT_COMPARED = ("case_kind", "decision")
 ENOUGH_IN_COMMON = 3
 NOT_KNOWN = (None, "", "UNKNOWN", "UNCLEAR")
 
 
 async def find_corrections(
-    session: AsyncSession, bank_ids: list[str], features: dict
+    session: AsyncSession, bank_ids: list[str], features: dict, not_of: uuid.UUID | None = None
 ) -> list[Correction]:
     """Corrections of these banks for similar decisions, the newest first.
 
+    `not_of` leaves out a case: what an officer says about it is for later ones.
     Read this again for every decision, because an officer can remove a correction at any time.
     """
     found = await session.scalars(
         select(Correction)
-        .where(Correction.bank_id.in_(bank_ids), Correction.removed_at.is_(None))
+        .join(CaseStep, CaseStep.id == Correction.step_id)
+        .where(
+            Correction.bank_id.in_(bank_ids),
+            Correction.removed_at.is_(None),
+            CaseStep.case_id.is_distinct_from(not_of),
+        )
         .order_by(Correction.created_at.desc(), Correction.id)
     )
     return [correction for correction in found if _are_similar(correction.features, features)]
@@ -51,5 +58,5 @@ def _are_similar(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     def is_equal(name: str) -> bool:
         return one.get(name) not in NOT_KNOWN and one.get(name) == other.get(name)
 
-    in_common = [name for name in one if name not in MUST_MATCH and is_equal(name)]
+    in_common = [name for name in one if name not in NOT_COMPARED and is_equal(name)]
     return all(map(is_equal, MUST_MATCH)) and len(in_common) >= ENOUGH_IN_COMMON

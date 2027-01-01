@@ -115,3 +115,23 @@ def test_pace_stays_below_the_limit_of_the_city() -> None:
         return time.monotonic() - start
 
     assert call(lambda _: httpx.Response(200, json={"events": []}), many) >= 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [(httpx.Response(200, json={"documents": [], "next": None}), "0 bank documents"),
+     (refuse(401, "WRONG_KEY"), "WRONG_KEY (status 401)")],
+)  # fmt: skip
+def test_the_connection_check_says_what_is_wrong(answer, text, monkeypatch, capsys) -> None:
+    from app.city import check
+
+    new_connection = city.new_connection
+    monkeypatch.setattr(
+        check, "new_connection", lambda: new_connection(httpx.MockTransport(lambda _: answer))
+    )
+    try:
+        asyncio.run(check.main())
+        said = capsys.readouterr().out
+    except SystemExit as stopped:
+        said = str(stopped.code)
+    assert text in said

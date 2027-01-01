@@ -1,9 +1,10 @@
 """Works on a theft: asks, follows the money, decides, freezes, and makes freezes last."""
 
 import uuid
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -12,6 +13,7 @@ from sqlalchemy.orm import aliased
 from app.city.errors import CityError
 from app.city.models import Account, Transfer
 from app.db.models import (
+    Action,
     Case,
     CaseBank,
     CaseLink,
@@ -22,7 +24,13 @@ from app.db.models import (
     Freeze,
 )
 from app.db.session import new_session
-from app.documents.freeze_check import FreezePlan, Plan, plan_confirmation, plan_freeze
+from app.documents.freeze_check import (
+    FreezePlan,
+    Plan,
+    plan_confirmation,
+    plan_freeze,
+    plan_release,
+)
 from app.documents.freeze_rules import rules_of
 from app.engine.actions import FREEZING_TAKES, NOT_SENT, OPEN, actions_of, ask, start
 from app.engine.answers import (
@@ -36,6 +44,8 @@ from app.engine.complaints import find_released
 from app.engine.context import RunContext
 from app.engine.intake import add_lookup_step, save_reported_transfer
 from app.engine.judgement import (
+    ENOUGH,
+    TOO_LITTLE,
     Claim,
     Judgement,
     features,
@@ -44,14 +54,17 @@ from app.engine.judgement import (
     sign_of_correction,
     signs_of_account,
     signs_of_claim,
+    why_spared,
 )
 from app.engine.learning import find_correction, note_use
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
 from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
-from app.engine.words import taka
+from app.engine.understanding import TRICKED
+from app.engine.words import in_words, taka
 from app.records.steps import add_step
 
-FREEZE_ACTIONS = ("REQUEST_FREEZE", "CONFIRM_FREEZE", "ESCALATE")
+FREEZE_ACTIONS = ("REQUEST_FREEZE", "CONFIRM_FREEZE", "RELEASE_FREEZE", "ESCALATE")
+HOLDING = ("STARTING", "ACTIVE", "UNDER_REVIEW")
 LEAST_WORTH_FREEZING = 100
 # When we don't know the transfer: one round after the other, each only if the last didn't help.
 NEXT_QUESTIONS = (
@@ -68,6 +81,8 @@ WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
 # The bank will say the same again, whatever we send.
 FINAL_REFUSALS = {"DUPLICATE_REQUEST"}
+# The document doesn't allow what we read in it, so another one has to.
+USELESS_BASIS = {"BASIS_INVALID", "OVER_LIMIT"}
 
 
 @dataclass(frozen=True)
@@ -75,8 +90,14 @@ class Held:
     """Our freezes and open requests on one account, in this case."""
 
     amount: int
-    refusals: list[str]
+    refused: list[Action]
     is_waiting: bool
+
+    @property
+    def refusals(self) -> list[str]:
+        """Without those that only mean that the money has moved on."""
+        reasons = [action.reason or "" for action in self.refused]
+        return [reason for reason in reasons if reason != "INSUFFICIENT_BALANCE"]
 
 
 async def work_on_theft(run: RunContext, case: Case) -> bool:
@@ -92,17 +113,30 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
         return False
     await check_police_reports(case.id, reported)
     now = run.clock.now()
-    trail = await trace(run, case, reported, lambda place: bool(honest_signs(place, now)))
+
+    def spared(place: Place) -> str | None:
+        """The reported account is judged itself, with everything the caller says."""
+        is_reported = place.account.account_id == reported.to_account
+        return None if is_reported else why_spared(place, now)
+
+    trail = await trace(
+        run, case, reported, lambda place: bool(spared(place) or honest_signs(place, now))
+    )
     await _save_trail(run, case, trail)
     judgement = await _decide(run, case, reported, trail)
     if judgement and judgement.decision != "NO_FREEZE":
         await _watch(run, case, trail)
     if judgement and judgement.decision == "FREEZE":
         for place in trail.places:
-            if not honest_signs(place, now):
+            if reason := spared(place):
+                title = f"We leave the money on {place.account.account_id} alone"
+                await _note(run, case, title, reason)
+            else:
                 await _freeze(run, case, place)
     if judgement is None or judgement.decision != "NO_FREEZE":
         await keep_freezes(run, case)  # otherwise a temporary freeze ends by itself
+    elif judgement.points <= TOO_LITTLE:
+        await _release_ours(run, case, judgement)
     return await _is_settled(case, judgement, trail)
 
 
@@ -250,7 +284,7 @@ async def _link_cases(db, case: Case, accounts: list[str]) -> None:
                 case_a=first,
                 case_b=second,
                 account_id=account_id,
-                reason=f"Stolen money of both cases reached {account_id}.",
+                reason=f"Money that was reported in both cases reached {account_id}.",
             )
             .on_conflict_do_nothing()
         )
@@ -288,7 +322,9 @@ async def _decide(
 ) -> Judgement | None:
     first = next((p for p in trail.places if p.account.account_id == reported.to_account), None)
     if first is None:
-        return None  # taken out as cash at once
+        title = "There is no account to freeze"
+        await _note(run, case, title, "The money was taken out as cash at once.")
+        return None
     now = run.clock.now()
     claim = await _claim(case.id, reported)
     signs = [
@@ -302,6 +338,8 @@ async def _decide(
     if correction:
         signs.append(sign_of_correction(correction.bank_id, correction.right_answer))
         judgement = judge(signs, has_statement)
+    if judgement.points == ENOUGH - 1 and not claim.agrees_with_record:
+        await ask(run, case, "AMOUNT_AND_TIME", "We ask the caller how much it was, and when")
     left = sum(place.remaining for place in trail.places)
     await _save_decision(run, case, judgement, claim, first, left, correction)
     return judgement
@@ -315,16 +353,20 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
             .order_by(CaseStep.id)
         )
         said = list(steps)
-    first = next(detail["understood"] for kind, detail in said if kind == "MESSAGE")
+    messages = [detail["understood"] for kind, detail in said if kind == "MESSAGE"]
+    # Several people may write about one theft. The one who was there knows more.
+    first = next((claims for claims in messages if claims["story"] in TRICKED), messages[0])
     later = [
         detail["understood"]
         for kind, detail in said
         if kind == "ANSWER" and detail.get("info") == "HOW_IT_HAPPENED" and detail["understood"]
     ]
+    is_clear = bool(later) and later[-1]["story"] != "UNCLEAR"
     amount = (await everything_said(case_id)).amount_taka
     return Claim(
-        story=later[-1]["story"] if later else first["story"],
+        story=later[-1]["story"] if is_clear else first["story"],
         has_statement=bool(later),
+        statement_is_clear=is_clear,
         contradicts_itself=bool(later) and later[-1]["contradicts_itself"],
         agrees_with_record=bool(amount)
         and abs(amount - reported.amount) <= reported.amount * MOST_DIFFERENCE,
@@ -341,18 +383,27 @@ async def _no_answer(case: Case) -> bool:
     )
 
 
+async def _answers_later(case: Case) -> bool:
+    asked = await actions_of(case.id, "ASK_CALLER", statuses=("DONE",))
+    return any(
+        action.request["info"] == "HOW_IT_HAPPENED" and action.result["status"] == "LATER"
+        for action in asked
+    )
+
+
 async def _earlier_payments(run: RunContext, reported: Transfer) -> int | None:
     """From the caller to the receiver. None if the records don't say."""
     try:
         found = await run.city.transfers(reported.from_account, until=reported.at)
     except CityError:
         return None
-    return sum(
-        transfer.dir == "OUT"
-        and transfer.other == reported.to_account
-        and transfer.ref != reported.ref
-        for transfer in found
-    )
+    this = next((transfer for transfer in found if transfer.ref == reported.ref), None)
+    if this and this.dealt_before is not None:  # all that a bank outside tells us
+        return 1 if this.dealt_before else 0
+    earlier = [t for t in found if t.dir == "OUT" and t.ref != reported.ref]
+    if earlier and all(transfer.other is None for transfer in earlier):
+        return None
+    return sum(transfer.other == reported.to_account for transfer in earlier)
 
 
 async def _save_decision(
@@ -411,40 +462,155 @@ async def _save_decision(
 async def _freeze(run: RunContext, case: Case, place: Place) -> None:
     account, now = place.account, run.clock.now()
     held = await held_on(case.id, account.account_id)
-    if held.is_waiting or now + FREEZING_TAKES > run.clock.ends_at or _gives_up(held):
+    if held.is_waiting or now + FREEZING_TAKES > run.clock.ends_at:
         return
-    if await find_released(run, account.account_id):
+    if _gives_up(held):
+        title = f"We stop asking {account.bank} to freeze {account.account_id}"
+        reason = f"It refused {len(held.refusals)} times. The last reason: "
+        await _note(run, case, title, f"{reason}{in_words(held.refusals[-1])}.")
+        return
+    if await find_released(run, account.account_id, max(a.at for a in place.arrivals.values())):
+        title = f"We don't freeze {account.account_id} again"
+        await _note(run, case, title, "This money was released with good reason.")
         return
     amount = place.remaining - held.amount
     if account.balance is not None:
-        frozen = sum(f.amount for f in account.freezes if f.status in ("STARTING", "ACTIVE"))
+        frozen = sum(f.amount for f in account.freezes if f.status in HOLDING)
         amount = min(amount, account.balance - frozen)
     if amount < LEAST_WORTH_FREEZING:
         return
     plans = await plan_freeze(run.run_id, case.id, account.account_id, amount, now)
+    plans = _not_refused_before(plans, held)
+    if "POLICE_REPORT_REQUIRED" in held.refusals:
+        await ask(run, case, "POLICE_REPORT", "We ask the caller for the police report")
     plan = next((plan for plan in plans if plan.is_ready), None)
     if plan is None and any(plan.missing == ["APPROVAL"] for plan in plans):
         plan = await _get_approval(run, case, account, amount, plans)
     await _ask_for_evidence(run, case, plans if plan is None or plan.kind == "TEMPORARY" else [])
     if plan is None:
-        return  # something is missing, or this bank offers no way
-    await _request_freeze(
-        run,
-        case,
-        plan,
-        account_id=account.account_id,
-        bank_id=account.bank,
-        amount=plan.amounts[0],  # the next one follows when this one is accepted
-        title=f"We ask {account.bank} to freeze {taka(plan.amounts[0])} on {account.account_id}",
-        reason=f"{taka(place.remaining)} of the stolen money is still there.",
-    )
+        await _note_what_is_missing(run, case, account, plans)
+        return
+    for part in plan.amounts:  # several only where the bank takes separate requests
+        await _request_freeze(
+            run,
+            case,
+            plan,
+            account_id=account.account_id,
+            bank_id=account.bank,
+            amount=part,
+            title=f"We ask {account.bank} to freeze {taka(part)} on {account.account_id}",
+            reason=f"{taka(place.remaining)} of the stolen money is still there.",
+        )
+
+
+def _not_refused_before(plans: list[FreezePlan], held: Held) -> list[FreezePlan]:
+    """The same request again would get the same answer."""
+    useless = {a.request["basis"] for a in held.refused if a.reason in USELESS_BASIS}
+    refused = [_essence(action.request) for action in held.refused]
+    if held.refused and held.refused[-1].reason == "WRONG_CHANNEL":
+        other = None if held.refused[-1].request.get("channel") else "NIGHT"
+        plans = [replace(plan, channel=other) for plan in plans]
+    return [
+        plan
+        for plan in plans
+        if plan.basis not in useless
+        and (
+            not plan.is_ready
+            or _essence(
+                {
+                    "basis": plan.basis,
+                    "amount": plan.amounts[0],
+                    "evidence": plan.evidence,
+                    "channel": plan.channel,
+                }
+            )
+            not in refused
+        )
+    ]
+
+
+def _essence(request: Mapping[str, Any]) -> tuple:
+    evidence = tuple(sorted(request["evidence"]))
+    return request["basis"], request["amount"], evidence, request.get("channel")
+
+
+async def _note_what_is_missing(
+    run: RunContext, case: Case, account: Account, plans: Sequence[FreezePlan]
+) -> None:
+    reason, documents = f"No document of {account.bank} that we can read allows it.", []
+    if plans:
+        missing = ", ".join(map(in_words, plans[0].missing)) or "something we don't know"
+        reason, documents = f"{plans[0].basis} also asks for: {missing}.", [plans[0].basis]
+    title = f"We can't freeze the money on {account.account_id} yet"
+    await _note(run, case, title, reason, documents)
+
+
+async def _note(
+    run: RunContext, case: Case, title: str, reason: str, document_ids: Sequence[str] = ()
+) -> None:
+    """Why we did nothing. Once, although we look again every few minutes."""
+    async with new_session.begin() as db:
+        known = await db.scalar(
+            select(CaseStep.id)
+            .where(CaseStep.case_id == case.id, CaseStep.title == title, CaseStep.reason == reason)
+            .limit(1)
+        )
+        if known is None:
+            await add_step(
+                db,
+                case.id,
+                "LOOKUP",
+                title,
+                city_at=run.clock.now(),
+                reason=reason,
+                document_ids=document_ids,
+            )
+
+
+async def _release_ours(run: RunContext, case: Case, judgement: Judgement) -> None:
+    """We were wrong. Every minute of a wrong freeze harms somebody."""
+    async with new_session() as db:
+        freezes = list(
+            await db.scalars(
+                select(Freeze).where(
+                    Freeze.case_id == case.id, Freeze.status.in_(("ACTIVE", "UNDER_REVIEW"))
+                )
+            )
+        )
+    asked = {action.request["freeze_id"] for action in await actions_of(case.id, "RELEASE_FREEZE")}
+    for freeze in freezes:
+        if freeze.freeze_id in asked:
+            continue
+        plan = await plan_release(
+            run.run_id, case.id, freeze.account_id, freeze.amount, run.clock.now()
+        )
+        if plan is None or not plan.is_ready:
+            missing = ", ".join(map(in_words, plan.missing)) if plan else "a rule for releases"
+            title = f"We can't release the freeze {freeze.freeze_id} yet"
+            await _note(run, case, title, f"{freeze.bank_id} also asks for: {missing}.")
+            continue
+        await start(
+            run,
+            case,
+            "RELEASE_FREEZE",
+            {
+                "freeze_id": freeze.freeze_id,
+                "reason": judgement.reason[:500],
+                "evidence": plan.evidence,
+            },
+            f"We ask {freeze.bank_id} to release the freeze {freeze.freeze_id}",
+            bank_id=freeze.bank_id,
+            reason="With what we know now, this is no theft. The freeze was a mistake.",
+            document_ids=[plan.basis],
+            evidence_ids=plan.evidence,
+        )
 
 
 async def _ask_for_evidence(run: RunContext, case: Case, plans: Sequence[Plan]) -> None:
     missing = {kind for plan in plans for kind in plan.missing}
     if "POLICE_REPORT" in missing:
         await ask(run, case, "POLICE_REPORT", "We ask the caller for the police report")
-    if "STATEMENT" in missing and await _no_answer(case):
+    if "STATEMENT" in missing and (await _no_answer(case) or await _answers_later(case)):
         # Every answer is a statement, also to another question.
         await ask(run, case, "AMOUNT_AND_TIME", "We ask the caller how much it was, and when")
 
@@ -546,15 +712,9 @@ async def held_on(case_id: uuid.UUID, account_id: str) -> Held:
             )
         )
     return Held(
-        amount=sum(
-            freeze.amount
-            for freeze in freezes
-            if freeze.status in ("STARTING", "ACTIVE", "UNDER_REVIEW")
-        ),
-        refusals=[
-            action.reason or ""
-            for action in requests
-            if action.status == "FAILED" and action.reason != NOT_SENT
+        amount=sum(freeze.amount for freeze in freezes if freeze.status in HOLDING),
+        refused=[
+            action for action in requests if action.status == "FAILED" and action.reason != NOT_SENT
         ],
         is_waiting=any(action.status in OPEN for action in requests),
     )
@@ -630,7 +790,17 @@ async def _renew(run: RunContext, case: Case, freeze: Freeze) -> None:
     if held.is_waiting or now + FREEZING_TAKES > run.clock.ends_at:
         return
     plans = await plan_freeze(run.run_id, case.id, freeze.account_id, freeze.amount, now)
-    plan = next((p for p in plans if p.is_ready and p.basis == freeze.basis), None)
+    # When the rule has changed, its old document is gone.
+    has_new_rule = freeze.status == "UNDER_REVIEW"
+    plan = next(
+        (
+            plan
+            for plan in plans
+            if plan.is_ready
+            and (plan.basis == freeze.basis or (has_new_rule and plan.kind == "TEMPORARY"))
+        ),
+        None,
+    )
     if plan is None:
         return
     await _request_freeze(

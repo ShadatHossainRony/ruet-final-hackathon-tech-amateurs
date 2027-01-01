@@ -1,5 +1,6 @@
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 
@@ -10,6 +11,7 @@ from sqlalchemy import or_, select
 from app.db.models import Case, CaseBank, Freeze, Run
 from app.engine.context import load_clock
 from app.portal.access import Database, Viewer, WithAccess
+from app.portal.documents import DocumentName, names_of_documents
 from app.records.masking import Mask
 
 router = APIRouter()
@@ -27,7 +29,7 @@ class FreezeRow(BaseModel):
     amount: int
     kind: str
     status: str
-    basis: str | None
+    rule: DocumentName | None
     expires_at: datetime | None
 
 
@@ -37,7 +39,7 @@ class ListedFreeze(FreezeRow):
     minutes_left: int | None  # in city time, only for a temporary freeze in a run that started
 
 
-def describe_freeze(freeze: Freeze, run_name: str) -> FreezeRow:
+def describe_freeze(freeze: Freeze, run_name: str, rule: DocumentName | None) -> FreezeRow:
     return FreezeRow(
         id=freeze.id,
         freeze_id=freeze.freeze_id,
@@ -48,9 +50,19 @@ def describe_freeze(freeze: Freeze, run_name: str) -> FreezeRow:
         amount=freeze.amount,
         kind=freeze.kind,
         status=freeze.status,
-        basis=freeze.basis,
+        rule=rule,
         expires_at=freeze.expires_at,
     )
+
+
+async def rules_of(db: Database, freezes: Sequence[Freeze]) -> dict[uuid.UUID, DocumentName]:
+    """The rule behind each freeze, by the id of the freeze. A run can have own documents."""
+    rules = {}
+    for run_id in {freeze.run_id for freeze in freezes}:
+        with_rule = [f for f in freezes if f.run_id == run_id and f.basis]
+        names = await names_of_documents(db, run_id, {f.basis for f in with_rule})
+        rules |= {f.id: names[f.basis] for f in with_rule}
+    return rules
 
 
 @router.get("/freezes")
@@ -77,11 +89,12 @@ async def list_freezes(
         query = query.where(Freeze.status == status)
     rows = (await db.execute(query.order_by(Freeze.updated_at.desc()).limit(200))).all()
 
+    rules = await rules_of(db, [freeze for freeze, *_ in rows])
     roles = await _our_roles(db, viewer, [freeze.case_id for freeze, *_ in rows])
     clocks = {id_: await load_clock(db, id_) for id_ in {freeze.run_id for freeze, *_ in rows}}
 
     def describe(freeze: Freeze, run_name: str, case_name: str | None) -> ListedFreeze:
-        row = describe_freeze(freeze, run_name).model_dump()
+        row = describe_freeze(freeze, run_name, rules.get(freeze.id)).model_dump()
         if viewer.bank_id is not None and freeze.case_id not in roles:
             # Our account, but a case of others. It must look like no case.
             row["case_id"] = case_name = None

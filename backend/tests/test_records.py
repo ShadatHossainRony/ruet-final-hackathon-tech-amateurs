@@ -158,9 +158,10 @@ def test_urgent_cases_come_first(officer, sql) -> None:
     sql("update cases set confidence = 'HIGH' where city_case_id = 'K-2'")
     cases = {case["city_case_id"]: case for case in get(neon, "/cases")}
     assert cases["K-1"]["attention"] == ["FREEZE_ENDS_SOON", "UNSURE"]
-    assert cases["K-2"]["attention"] == ["ACTION_FAILED"]
+    assert cases["K-2"]["attention"] == ["ACTION_FAILED", "WORK_FAILED"]
 
     sql("update actions set status = 'DONE'")
+    sql("delete from case_steps where kind = 'ERROR'")
     assert [case["city_case_id"] for case in get(neon, "/cases")] == ["K-1", "K-2"]
     unsure = get(neon, "/cases?attention=UNSURE")
     assert [case["city_case_id"] for case in unsure] == ["K-1"]
@@ -172,7 +173,51 @@ def test_amounts_and_cost_of_a_case(officer, sql) -> None:
     case = get(officer("BCB"), "/cases")[0]
     assert (case["stolen"], case["frozen"]) == (60_000, 40_000)
     assert case["cost_usd"] == "0.005000"
+    assert case["calls_of_unknown_cost"] == 0
     assert case["banks"] == ["BCB", "DOEL", "NEON"]
+
+
+def test_calls_of_unknown_cost_are_counted_beside_the_cost(officer, sql) -> None:
+    of_case, of_message = "case_id", "message_id"
+    for target, table in (
+        (of_case, "cases where city_case_id = 'K-1'"),
+        (of_message, "messages where message_id = 'MSG-101'"),
+    ):
+        sql(
+            f"insert into llm_calls ({target}, purpose, model, latency_ms, status)"
+            f" select id, 'triage', 'm', 9, 'TIMEOUT' from {table}"
+        )
+    [case] = get(officer("BCB"), "/cases")
+    assert (case["cost_usd"], case["calls_of_unknown_cost"]) == ("0.005000", 2)
+
+
+OF_THE_THEFT = "update freezes set case_id = (select id from cases where city_case_id = 'K-1')"
+
+
+@pytest.mark.parametrize("belongs_to", ["update freezes set case_id = null", OF_THE_THEFT])
+def test_a_complaint_shows_its_freeze_as_its_own(officer, sql, belongs_to: str) -> None:
+    sql(f"{belongs_to} where freeze_id = 'FZ-9'")
+    sql("update freezes set status = 'ACTIVE', basis = 'SAMPLE-NEON-FREEZE'")
+    complaint, theft = case_id(sql, "K-3"), case_id(sql, "K-1")
+    sky = officer("SKY")
+    case = get(sky, f"/cases/{complaint}")
+    assert (case["disputed"], case["frozen"]) == (18_000, 0)  # the totals count it once
+    [freeze] = case["freezes"]
+    assert (freeze["freeze_id"], freeze["case_id"]) == ("FZ-9", str(complaint))
+    assert freeze["rule"]["title"] == "Temporary freeze after a fraud report"
+    assert str(theft) not in str(case)
+    assert sky.call("GET", f"/api/cases/{theft}").status_code == 404
+    # A complaint about an account at another bank shows that account masked.
+    sql("update freezes set account_id = 'NB-7204', bank_id = 'NEON' where freeze_id = 'FZ-9'")
+    [freeze] = get(sky, f"/cases/{complaint}")["freezes"]
+    assert freeze["account_id"] == "NB-••04"
+    assert get(officer("BCB"), "/cases")[0]["disputed"] is None
+
+
+def test_a_step_says_how_often_its_action_was_sent(officer, sql) -> None:
+    sql("update actions set attempts = 3 where type = 'ASK_CALLER'")
+    steps = get(officer("BCB"), f"/cases/{case_id(sql, 'K-1')}")["steps"]
+    assert next(s for s in steps if s["status"] == "WAITING")["action"]["attempts"] == 3
 
 
 def test_linked_cases(officer, sql) -> None:

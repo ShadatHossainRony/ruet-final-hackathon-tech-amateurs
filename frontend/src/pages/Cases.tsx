@@ -1,16 +1,27 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { type CaseSummary, useApi, withParams } from "../api";
+import { type CaseSummary, MOST_ROWS, useApi, withParams } from "../api";
 import { Badge, Choices, Fact, Loaded, PageTitle } from "../parts";
 import { useMe, useRun, useRunSearch } from "../session";
-import { BANKS, bankName, dollars, inPlainWords, money, say, time } from "../words";
-
-const MOST_CASES = 200; // the server sends no more, the urgent ones first
+import {
+  BANKS,
+  bankName,
+  disputedMoney,
+  dollars,
+  inPlainWords,
+  isUrgent,
+  money,
+  say,
+  statusOf,
+  time,
+  unknownCost,
+} from "../words";
 
 const FILTERS: [value: string, name: string, belongs: (item: CaseSummary) => boolean][] = [
   ["", "All", () => true],
-  ["look", "Needs a look", (item) => item.attention.length > 0],
+  ["urgent", "Urgent", isUrgent],
   ["unsure", "Unsure", (item) => item.attention.includes("UNSURE")],
+  ["look", "Urgent or unsure", (item) => item.attention.length > 0],
   ["working", "Working", (item) => item.status !== "CLOSED"],
   ["closed", "Closed", (item) => item.status === "CLOSED"],
 ];
@@ -21,7 +32,7 @@ const searchText = (item: CaseSummary) =>
     item.city_case_id,
     item.summary,
     say(item.kind).text,
-    say(item.outcome ?? item.status).text,
+    say(item.outcome ?? statusOf(item)).text,
     ...item.banks.flatMap((bank) => [bank, bankName(bank)]),
   ]
     .join(" ")
@@ -83,8 +94,8 @@ export function Cases() {
                 Search <input type="search" value={words} onChange={(event) => setWords(event.target.value)} />
               </label>
             </div>
-            {list.length === MOST_CASES && (
-              <p className="soft">Only {MOST_CASES} cases are shown and counted, the urgent ones first.</p>
+            {list.length === MOST_ROWS && (
+              <p className="soft">Only {MOST_ROWS} cases are shown and counted, the urgent ones first.</p>
             )}
             {found.length === 0 && <p className="state" role="status">No case fits this choice.</p>}
             <ul className="cases">
@@ -107,7 +118,7 @@ function Totals({ cases }: { cases: CaseSummary[] }) {
   const thefts = cases.filter((item) => item.kind === "THEFT" && item.outcome !== "DUPLICATE");
   return (
     <dl className="facts">
-      <Fact name="Need a look" value={cases.filter((item) => item.attention.length > 0).length} />
+      <Fact name="Urgent" value={cases.filter(isUrgent).length} />
       <Fact name="Reported stolen" value={money(sum(thefts, (item) => item.stolen))} />
       <Fact name="Frozen now" value={money(sum(cases, (item) => item.frozen))} gold />
       <Fact name="Cost of the AI" value={dollars(sum(cases, (item) => Number(item.cost_usd)))} />
@@ -126,13 +137,13 @@ function CaseRow({ item, withRun }: { item: CaseSummary; withRun: boolean }) {
     me.bank && others ? `with ${others}` : others,
   ];
   return (
-    <li className={item.attention.length ? "urgent" : ""}>
+    <li className={isUrgent(item) ? "urgent" : item.attention.length ? "unsure" : ""}>
       <Link to={`/cases/${item.id}${search}`}>
         <div className="case-text">
           <div className="badges">
             <b>{item.city_case_id ?? "New"}</b>
             <span>{say(item.kind).text}</span>
-            <Badge code={item.outcome ?? item.status} />
+            <Badge code={item.outcome ?? statusOf(item)} />
             {item.attention.map((reason) => (
               <Badge key={reason} code={reason} />
             ))}
@@ -152,13 +163,23 @@ function CaseRow({ item, withRun }: { item: CaseSummary; withRun: boolean }) {
               <dd>{money(item.stolen)}</dd>
             </div>
           )}
-          <div>
-            <dt>Frozen</dt>
-            <dd>{money(item.frozen)}</dd>
-          </div>
+          {item.kind === "FREEZE_COMPLAINT" ? (
+            <div>
+              <dt>Disputed freeze</dt>
+              <dd>{disputedMoney(item)}</dd>
+            </div>
+          ) : (
+            <div>
+              <dt>Frozen</dt>
+              <dd>{money(item.frozen)}</dd>
+            </div>
+          )}
           <div>
             <dt>AI cost</dt>
-            <dd>{dollars(item.cost_usd)}</dd>
+            <dd>
+              {dollars(item.cost_usd)}
+              {item.calls_of_unknown_cost > 0 && <small>{unknownCost(item.calls_of_unknown_cost)}</small>}
+            </dd>
           </div>
         </dl>
       </Link>

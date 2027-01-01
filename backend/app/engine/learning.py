@@ -16,7 +16,9 @@ async def find_correction(case_id: uuid.UUID, alike: dict[str, Any]) -> Correcti
     """The newest one about a similar decision, from a bank in this case."""
     async with new_session() as db:
         banks = list(await db.scalars(select(CaseBank.bank_id).where(CaseBank.case_id == case_id)))
-        return next(iter(await find_corrections(db, banks, alike)), None)
+        found = next(iter(await find_corrections(db, banks, alike, not_of=case_id)), None)
+    # The newest word counts. If it agrees with us, there is nothing to change.
+    return found if found and found.right_answer != alike["decision"] else None
 
 
 async def note_use(db: AsyncSession, correction: Correction, step_id: int, title: str) -> None:

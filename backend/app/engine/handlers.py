@@ -12,12 +12,24 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Case, CaseTransfer, File, Freeze, InboxEvent, Message, Run, RunBank
+from app.db.models import (
+    Action,
+    Case,
+    CaseTransfer,
+    File,
+    Freeze,
+    InboxEvent,
+    Message,
+    Run,
+    RunBank,
+)
 from app.documents.rules import save_rule_change
 from app.engine.actions import save_result
 from app.engine.answers import caller_update
+from app.engine.catch_up import end_run
 from app.engine.context import RunContext
 from app.engine.words import taka
+from app.records.codes import HIDDEN
 from app.records.steps import add_step
 
 log = logging.getLogger(__name__)
@@ -58,7 +70,7 @@ async def run_started(db: AsyncSession, run: RunContext, event: InboxEvent) -> N
 
 
 async def run_ended(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
-    await db.execute(update(Run).where(Run.id == run.run_id).values(status="ENDED"))
+    await end_run(db, run.run_id, event.city_at)
     log.info("%s has ended", run.name)
 
 
@@ -102,7 +114,7 @@ async def save_files(
 
 
 async def rule_change(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
-    await save_rule_change(db, run.city, event)
+    await save_rule_change(db, event)
     payload = event.payload
     new_id = payload["document"]["id"]
     freezes = await db.scalars(
@@ -170,7 +182,31 @@ async def freeze_lapsed(db: AsyncSession, run: RunContext, event: InboxEvent) ->
 
 
 async def action_result(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
-    await save_result(db, run, event.payload["action_id"], event.payload["result"], event.city_at)
+    payload = event.payload
+    action_id, result = payload["action_id"], payload["result"]
+    await save_result(db, run, action_id, result, event.city_at)
+    if "text" in result and await _asked_for_a_code(db, run, action_id):
+        await _save_payload(db, event, payload | {"result": result | {"text": HIDDEN}})
+
+
+async def caller_wrote(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
+    await caller_update(db, run, event)
+    if event.payload["info"] == "ONE_TIME_CODE":
+        await _save_payload(db, event, event.payload | {"text": HIDDEN})
+
+
+async def _asked_for_a_code(db: AsyncSession, run: RunContext, city_action_id: str) -> bool:
+    info = await db.scalar(
+        select(Action.request["info"].astext)
+        .join(Case, Case.id == Action.case_id)
+        .where(Case.run_id == run.run_id, Action.city_action_id == city_action_id)
+    )
+    return info == "ONE_TIME_CODE"
+
+
+async def _save_payload(db: AsyncSession, event: InboxEvent, payload: dict[str, Any]) -> None:
+    """The hash stays, so we still recognise the event when it comes again."""
+    await db.execute(update(InboxEvent).where(InboxEvent.id == event.id).values(payload=payload))
 
 
 HANDLERS: dict[str, Handler] = {
@@ -179,7 +215,7 @@ HANDLERS: dict[str, Handler] = {
     "RUN_ENDED": run_ended,
     "MESSAGE": message,
     "ACTION_RESULT": action_result,
-    "CALLER_UPDATE": caller_update,
+    "CALLER_UPDATE": caller_wrote,
     "TRANSFER_SEEN": transfer_seen,
     "FREEZE_LAPSED": freeze_lapsed,
     "RULE_CHANGE": rule_change,

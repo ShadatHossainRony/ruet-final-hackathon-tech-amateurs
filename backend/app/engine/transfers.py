@@ -15,7 +15,7 @@ REPORTED = "REPORTED"
 LOOK_BACK = timedelta(hours=24)
 # People round: "20 hajar" for 20,400.
 MOST_DIFFERENCE = 0.05
-MINUTES_OFF = 20
+MINUTES_OFF, MOST_MINUTES_OFF = 20, 120
 NOT_THEIRS = "The money left an account that isn't the caller's, so we tell them nothing about it."
 
 
@@ -36,6 +36,9 @@ async def find_transfer(
         if transfer:
             is_theirs = transfer.from_account in accounts
             doubt = _doubt(transfer, claims) if is_theirs else NOT_THEIRS
+            others = {name.upper() for name in claims.transfer_ids} - {transfer.ref}
+            if is_theirs and others and doubt is None:
+                doubt = f"The caller also names {', '.join(sorted(others))}. We follow one."
             return Found(transfer, "The caller named this transfer.", doubt, is_theirs)
     receivers = set(claims.account_ids) - set(accounts)
     if claims.amount_taka or receivers:
@@ -62,8 +65,10 @@ async def _search(
         for transfer in await run.city.transfers(account_id, since=since)
         if transfer.dir == "OUT" and _fits(transfer, claims.amount_taka, receivers)
     ]
-    if len(fitting) > 1 and claims.time:
-        fitting = [transfer for transfer in fitting if _is_near(transfer.at, claims.time)]
+    if claims.time:
+        # One that fits only the amount may be an honest payment of the same day.
+        off = MINUTES_OFF if len(fitting) > 1 else MOST_MINUTES_OFF
+        fitting = [transfer for transfer in fitting if _is_near(transfer.at, claims.time, off)]
     if len(fitting) == 1:
         transfer = await look_up(run, fitting[0].ref)
         return Found(
@@ -80,11 +85,11 @@ def _fits(transfer: AccountTransfer, amount: int | None, receivers: set[str]) ->
     return amount is None or abs(transfer.amount - amount) <= amount * MOST_DIFFERENCE
 
 
-def _is_near(at: datetime, time: str) -> bool:
+def _is_near(at: datetime, time: str, most: int = MINUTES_OFF) -> bool:
     hours, minutes = map(int, time.split(":"))
     local = at.astimezone(CITY_TIME)
     apart = abs(local.hour * 60 + local.minute - hours * 60 - minutes)
-    return min(apart, 24 * 60 - apart) <= MINUTES_OFF
+    return min(apart, 24 * 60 - apart) <= most
 
 
 def _doubt(transfer: Transfer, claims: Understanding) -> str | None:

@@ -24,7 +24,7 @@ from app.db.models import (
     Run,
 )
 from app.portal.access import Database
-from app.portal.case_list import HOLDS_MONEY, worked_later
+from app.portal.case_list import HOLDS_MONEY, work_went_on, worked_later
 from app.records.masking import Mask
 
 router = APIRouter(prefix="/admin")
@@ -47,12 +47,12 @@ class Overview(BaseModel):
 
 
 class Failure(BaseModel):
-    kind: Literal["EVENT", "ACTION", "MODEL_CALL"]
-    what: str
+    kind: Literal["EVENT", "ACTION", "MODEL_CALL", "CASE_WORK"]
+    what: str  # a code, or a sentence for CASE_WORK
     status: str
     reason: str | None
     attempts: int
-    repaired: bool  # a later attempt worked
+    repaired: bool  # a later attempt worked, or the work on the case went on
     model: str | None
     bank_id: str | None
     run: str | None
@@ -261,6 +261,7 @@ async def get_failures(db: Database, run: uuid.UUID | None = None) -> list[Failu
         *await _failed_events(db, run),
         *await _failed_actions(db, run),
         *await _failed_model_calls(db, run),
+        *await _failed_case_work(db, run),
     ]
     return sorted(failures, key=lambda failure: failure.at, reverse=True)
 
@@ -360,6 +361,43 @@ async def _failed_model_calls(db: Database, run: uuid.UUID | None) -> list[Failu
             at=call.created_at,
         )
         for call, case, bank_id, repaired, run_name in await db.execute(query)
+    ]
+
+
+async def _failed_case_work(db: Database, run: uuid.UUID | None) -> list[Failure]:
+    """Errors in our own work on a case."""
+    query = (
+        select(
+            CaseStep,
+            Case,
+            func.coalesce(CaseStep.bank_id, _callers_bank()),
+            work_went_on(),
+            Run.city_run_id,
+        )
+        .join(Case, Case.id == CaseStep.case_id)
+        .join(Run, Run.id == Case.run_id)
+        .where(CaseStep.kind == "ERROR", CaseStep.status == "FAILED")
+        .order_by(CaseStep.id.desc())
+        .limit(MOST_ROWS)
+    )
+    if run:
+        query = query.where(Run.id == run)
+    return [
+        Failure(
+            kind="CASE_WORK",
+            what=step.title,
+            status=step.status,
+            reason=step.reason,
+            attempts=1,
+            repaired=went_on,
+            model=None,
+            bank_id=bank_id,
+            run=run_name,
+            case_id=case.id,
+            city_case_id=case.city_case_id,
+            at=step.created_at,
+        )
+        for step, case, bank_id, went_on, run_name in await db.execute(query)
     ]
 
 

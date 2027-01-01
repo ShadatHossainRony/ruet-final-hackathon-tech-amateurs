@@ -84,6 +84,7 @@ button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 .badge.good { background: var(--good-wash); color: var(--good); }
 .badge.bad { background: var(--bad-wash); color: var(--bad); }
 .badge.wait { background: var(--gold-wash); color: var(--gold-ink); }
+.badge.urgent { background: var(--bad); color: #fff; font-weight: 650; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.5rem; }
 .chip {
   padding: 0.1rem 0.55rem; border: 1px solid var(--line); border-radius: 5px; background: var(--card);
@@ -93,6 +94,8 @@ button.chip { color: var(--link); }
 .facts { display: flex; flex-wrap: wrap; gap: 0.8rem 2.6rem; }
 .facts dt, .cases dt { color: var(--soft); font-size: 0.88rem; }
 .facts dd { font-size: 1.3rem; font-weight: 650; }
+.summary .facts dd.note { font-size: 0.85rem; font-weight: 400; color: var(--soft); }
+.cases dd small { font-weight: 400; }
 
 /* Cases */
 .cases { display: grid; gap: 0.5rem; }
@@ -101,7 +104,8 @@ button.chip { color: var(--link); }
   text-decoration: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
 }
 .cases a:hover { border-color: var(--ink); }
-.cases .urgent a { box-shadow: inset 4px 0 var(--gold); }
+.cases .urgent a { box-shadow: inset 7px 0 var(--bad); }
+.cases .unsure a { box-shadow: inset 4px 0 var(--gold); }
 .case-text { min-width: 0; display: grid; gap: 0.25rem; }
 .cases dl { display: flex; gap: 1rem; text-align: right; flex-shrink: 0; }
 .cases dl div { width: 6.5rem; }

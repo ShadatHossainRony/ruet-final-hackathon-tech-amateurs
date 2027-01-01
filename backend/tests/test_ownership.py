@@ -144,7 +144,7 @@ def test_a_report_that_we_did_not_believe_keeps_nothing_frozen(
         " amount, stolen, city_at) select id, 'TX-13', 'OH-77', 'OHB', 'BC-1000', 'BCB', 8000, 8000, now()"
         " from cases where kind = 'THEFT'")  # fmt: skip
     sql("insert into case_steps (case_id, kind, title, city_at, detail) select id, 'DECISION',"
-        " 'Do not freeze', now(), '{\"decision\": \"NO_FREEZE\"}' from cases"
+        " 'Do not freeze', now(), '{\"decision\": \"NO_FREEZE\", \"points\": -2}' from cases"
         " where kind = 'THEFT'")  # fmt: skip
     work(rounds=6)
     assert len(city.requests("RELEASE_FREEZE")) == 1
@@ -218,6 +218,7 @@ def test_somebody_else_has_to_prove_the_account_is_theirs(
         "RELEASE_FREEZE": [RELEASED],
     }
     signed_in_elsewhere = {"id": "C-5", "name": "Somebody", "accounts": ["BC-5555"]}
+    city.accounts["BC-5555"] = city.accounts["BC-1000"] | {"account_id": "BC-5555", "freezes": []}
     work(joined(), STARTED, complaint | {"customer": signed_in_elsewhere}, rounds=8)
     assert [closed["outcome"] for closed in city.closed] == [outcome]
     ours = str(sql("select body from evidence")) + str(sql("select detail from case_steps"))

@@ -2,14 +2,15 @@ import type { CaseDetail, MoneyMap, Step } from "../../api";
 import { Badge, Panel } from "../../parts";
 import { say, time } from "../../words";
 import { Corrections } from "./Corrections";
-import { bankName, isCode, plain, reasonInWords } from "./plain";
+import { comparisonOf, doubtOf, readDetail } from "./detail";
+import { bankName, plain, reasonInWords } from "./plain";
 
 export type OpenDocument = (id: string) => void;
 
 const FILTERS = { all: "All", decisions: "Decisions", problems: "Unsure or failed" };
 export type Filter = keyof typeof FILTERS;
 
-const isProblem = (step: Step) => step.status === "FAILED" || !!step.uncertainty;
+const isProblem = (step: Step) => step.status === "FAILED" || !!doubtOf(step);
 
 const SHOWN: Record<Filter, (step: Step) => boolean> = {
   all: () => true,
@@ -51,7 +52,9 @@ function StepRow({ step, item, map, openDocument }: {
   openDocument: OpenDocument;
 }) {
   const { action } = step;
-  const mark = step.status === "DONE" && step.uncertainty ? "unsure" : step.status.toLowerCase();
+  const doubt = doubtOf(step);
+  const comparison = comparisonOf(step);
+  const mark = step.status === "DONE" && doubt ? "unsure" : step.status.toLowerCase();
   return (
     <li id={`step-${step.id}`} className={`step ${mark} kind-${step.kind.toLowerCase()}`}>
       <time dateTime={step.city_at}>{time(step.city_at)}</time>
@@ -65,10 +68,11 @@ function StepRow({ step, item, map, openDocument }: {
         </div>
         <h3>{plain(step.title)}</h3>
         {step.reason && <p>{plain(step.reason)}</p>}
+        {comparison && <p>{comparison}</p>}
         <Result step={step} item={item} />
-        {step.uncertainty && (
+        {doubt && (
           <p className="doubt">
-            <b>Unsure about:</b> {plain(step.uncertainty)}
+            <b>Unsure about:</b> {doubt}
           </p>
         )}
         {step.detail && <Detail detail={step.detail} />}
@@ -84,7 +88,7 @@ function StepStatus({ step }: { step: Step }) {
   if (step.status === "WAITING") return <span className="badge wait">… Waiting</span>;
   return (
     <>
-      {step.uncertainty && <span className="badge wait">? Unsure</span>}
+      {doubtOf(step) && <span className="badge wait">? Unsure</span>}
       {step.action && step.action.status !== "DONE" && <Badge code={step.action.status} />}
     </>
   );
@@ -94,18 +98,28 @@ function StepStatus({ step }: { step: Step }) {
 function Result({ step, item }: { step: Step; item: CaseDetail }) {
   const { action } = step;
   if (!action) return null;
+  const others = item.steps.filter((other) => other.id !== step.id && other.action?.id === action.id);
+  const isRequest = others.every((other) => other.id > step.id);
+  const result = others.find((other) => other.id > step.id);
   const isWaiting = step.status === "WAITING";
-  if (isWaiting && action.ready_at) return <p className="soft">A result is expected at {time(action.ready_at)}.</p>;
-  if (isWaiting) return <p className="soft">We don't know yet when the result will come.</p>;
-  const result = item.steps.find((later) => later.id > step.id && later.action?.id === action.id);
+  // The step with the result has the reason in its own text.
+  const problem = action.status === "FAILED" && (isRequest || !step.reason) ? action.reason : null;
   return (
     <>
-      {result && (
+      {isWaiting && (
+        <p className="soft">
+          {action.ready_at
+            ? `A result is expected at ${time(action.ready_at)}.`
+            : "We don't know yet when the result will come."}
+        </p>
+      )}
+      {!isWaiting && result && (
         <p>
           Result at {time(result.city_at)}: {plain(result.title)}
         </p>
       )}
-      {action.reason && !result && !step.reason && <p>The answer: {reasonInWords(action.reason)}</p>}
+      {problem && <p className="problem">Why it failed: {reasonInWords(problem)}</p>}
+      {isRequest && action.attempts > 1 && <p className="soft">Sent {action.attempts} times</p>}
     </>
   );
 }
@@ -151,35 +165,20 @@ function Sources({ step, item, map, openDocument }: {
 }
 
 function Detail({ detail }: { detail: Record<string, unknown> }) {
-  const filled = Object.entries(detail).filter(([, value]) => !isEmpty(value));
-  if (filled.length === 0) return null;
+  const { rows, sentences } = readDetail(detail);
   return (
-    <dl className="detail">
-      {filled.map(([name, value]) => (
-        <div key={name}>
-          <dt>{say(name).text}</dt>
-          <dd>{isCode(value) ? say(value).text : inWords(value)}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      {rows.length > 0 && (
+        <dl className="detail">
+          {rows.map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {sentences.map((sentence) => <p key={sentence}>{sentence}</p>)}
+    </>
   );
-}
-
-const isEmpty = (value: unknown) =>
-  value === null ||
-  value === "" ||
-  value === "NONE" ||
-  (Array.isArray(value) && value.length === 0);
-
-/** The engine decides what a detail contains, so this must work for any value. */
-function inWords(value: unknown): string {
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return value.toLocaleString("en-US");
-  if (Array.isArray(value)) return value.map(inWords).join(", ");
-  if (typeof value === "object" && value !== null)
-    return Object.entries(value)
-      .filter(([, part]) => !isEmpty(part))
-      .map(([name, part]) => `${say(name).text}: ${isCode(part) ? say(part).text : inWords(part)}`)
-      .join("\n");
-  return String(value); // may be a customer's own words, so it stays as it is
 }

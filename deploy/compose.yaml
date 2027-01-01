@@ -2,8 +2,14 @@
 
 name: golden-hour
 
+# Otherwise the logs of a long night fill the disk.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "5" }
+
 x-backend: &backend
   image: golden-hour-backend
+  logging: *logging
   environment:
     APP_ENV: production
     DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?}@db:5432/golden_hour
@@ -29,6 +35,7 @@ services:
     ports: ["80:80", "443:443"]
     volumes:
       - certificates:/data
+    logging: *logging
     restart: unless-stopped
     depends_on:
       api:
@@ -50,6 +57,11 @@ services:
     <<: *backend
     command: python -m app.worker
     stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_check"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
 
   db:
     image: postgres:17-alpine
@@ -64,6 +76,7 @@ services:
       test: pg_isready -U postgres -d golden_hour
       interval: 2s
       retries: 20
+    logging: *logging
     restart: unless-stopped
 
 networks:

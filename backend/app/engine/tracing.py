@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 
 from app.city.errors import CityError
 from app.city.models import Account, AccountTransfer, Transfer
-from app.db.models import Case, CaseTransfer, Freeze
+from app.db.models import Case, CaseStep, CaseTransfer, Freeze, Message
 from app.db.session import new_session
 from app.engine.context import RunContext
 
@@ -142,6 +142,28 @@ async def trace(run: RunContext, case: Case, reported: Transfer, stops_at) -> Tr
     return Trail([place for place in places.values() if place.arrivals], found)
 
 
+# Another report counts only if we believed it, and if somebody else wrote it.
+_LAST_DECISION = (
+    select(CaseStep.detail["decision"].astext)
+    .where(CaseStep.case_id == Case.id, CaseStep.kind == "DECISION")
+    .order_by(CaseStep.id.desc())
+    .limit(1)
+    .correlate(Case)
+    .scalar_subquery()
+)
+
+
+def _callers_of(case_id):
+    return (
+        select(Message.customer_id)
+        .where(Message.case_id == case_id)
+        .order_by(Message.city_at)
+        .limit(1)
+        .correlate(Case)
+        .scalar_subquery()
+    )
+
+
 async def _visit(run: RunContext, case: Case, account_id: str, at: datetime) -> Place:
     account = await run.city.account(account_id)
     transfers = await run.city.transfers(account_id, since=at - LOOK_BACK)
@@ -155,6 +177,11 @@ async def _visit(run: RunContext, case: Case, account_id: str, at: datetime) -> 
                 Case.id != case.id,
                 CaseTransfer.to_account == account_id,
                 CaseTransfer.stolen > 0,
+                CaseTransfer.ref.not_in(
+                    select(CaseTransfer.ref).where(CaseTransfer.case_id == case.id)
+                ),
+                _LAST_DECISION == "FREEZE",
+                _callers_of(Case.id).not_in(_callers_of(case.id)),
             )
         )
         frozen = await db.scalar(

@@ -36,11 +36,11 @@ function Case({ id }: { id: string }) {
         {(item) => (
           <>
             <Summary item={item} showStep={showAllSteps} />
-            <Loaded query={moneyMap}>{(map) => (item.kind === "THEFT" || map.moves.length > 0) && <Money map={map} />}</Loaded>
+            {item.kind === "THEFT" && <Loaded query={moneyMap}>{(map) => <Money map={map} />}</Loaded>}
             <div className="columns">
               <Steps
                 item={item}
-                map={moneyMap.data}
+                map={item.kind === "THEFT" ? moneyMap.data : undefined}
                 filter={filter}
                 setFilter={setFilter}
                 openDocument={setOpenDocument}

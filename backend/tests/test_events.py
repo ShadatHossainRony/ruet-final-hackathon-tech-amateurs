@@ -169,3 +169,14 @@ def test_reading_the_inbox_again_starts_no_new_run(client: TestClient, send, sql
 
     assert client.portal.call(catch_up) == [False, False, True]
     assert sql("select count(*) from runs") == [(1,)]
+
+
+def test_a_last_slash_in_the_address_is_the_same_city(client, monkeypatch) -> None:
+    from app.config import get_settings
+    from app.events.inbox import source_id
+
+    def of(url: str) -> str:
+        monkeypatch.setattr(get_settings(), "city_url", url)
+        return source_id.__wrapped__()
+
+    assert of("http://city:1/") == of("http://city:1") != of("http://city:2")

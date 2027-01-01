@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 def source_id() -> str:
     """Keeps the runs of the Test Runner and the Evaluator apart. Both have an R-1."""
     settings = get_settings()
-    source = f"{settings.city_url} {settings.city_key.get_secret_value()}"
+    # Without the last slash, as in the client: the same city must stay the same.
+    source = f"{settings.city_url.rstrip('/')} {settings.city_key.get_secret_value()}"
     return hashlib.sha256(source.encode()).hexdigest()[:12]
 
 

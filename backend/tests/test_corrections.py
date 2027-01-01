@@ -143,7 +143,7 @@ def test_what_can_be_corrected(officer, sql) -> None:
         ({"how": "IMPERSONATION", "account_type": "AGENT"}, True),
         ({"how": "IMPERSONATION", "account_type": "AGENT", "dealt_before": True}, False),
         ({"how": None, "account_type": "AGENT", "dealt_before": True}, False),
-        ({"decision": "NO_FREEZE"}, False),
+        ({"decision": "NO_FREEZE"}, True),  # it may be about either answer
         ({"case_kind": "FREEZE_COMPLAINT"}, False),
     ],
 )

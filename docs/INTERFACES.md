@@ -211,13 +211,13 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `POST /admin/users/{id}/approve`, `/reject` | admin | The user |
 | `GET /admin/overview?run=` | admin | Messages, cases by status and outcome, stolen and frozen money, waiting events, failures that were not repaired |
 | `GET /admin/activity?run=` | admin | `banks`: cases, open cases, frozen money and failures of each bank. `steps`: the latest 30 across all banks. `waiting`: messages without an answer |
-| `GET /admin/failures?run=` | admin | Failed events, actions and model calls, with bank, case and model. `repaired` is true when a later attempt worked |
+| `GET /admin/failures?run=` | admin | Failed events, actions, model calls, and errors in our own work on a case (`CASE_WORK`), with bank, case and model. `repaired` is true when a later attempt worked, or when the case has a later step that is no error |
 | `GET /admin/costs?run=` | admin | Total, per case, per purpose, messages without a case, and work for no single message (`shared`) |
 | `GET /runs` | officer, admin | Runs, newest first |
 | `GET /cases?run=&status=&attention=` | officer, admin | List of cases, urgent ones first, then unsure ones, then the newest |
-| `GET /cases/{id}` | officer, admin | Case, messages, steps, evidence, freezes, links, cost |
-| `GET /cases/{id}/money` | officer, admin | Places and moves for the map |
-| `GET /freezes?run=&status=` | officer, admin | Freezes at this bank, and those at other banks in its cases. `whose` is `OUR_ACCOUNT`, `OUR_CUSTOMERS_MONEY` or `SAME_CASE`. `minutes_left` counts in city time |
+| `GET /cases/{id}` | officer, admin | Case, messages, steps, evidence, freezes, links, cost. For a complaint, `freezes` also has the freeze it is about, shown as part of this case. `action.attempts` says how often we sent an action |
+| `GET /cases/{id}/money` | officer, admin | Places and moves for the map. The page draws it only for a theft |
+| `GET /freezes?run=&status=` | officer, admin | Freezes at this bank, and those at other banks in its cases. `whose` is `OUR_ACCOUNT`, `OUR_CUSTOMERS_MONEY` or `SAME_CASE`. `minutes_left` counts in city time. `rule` is the document behind the freeze, with its title |
 | `GET /messages?run=` | officer, admin | Messages answered without a case |
 | `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
 | `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
@@ -243,19 +243,22 @@ Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 
 ```json
 {"id": "uuid", "city_case_id": "K-1", "run": "R-1", "kind": "THEFT", "status": "WAITING",
- "outcome": null, "confidence": "MEDIUM", "summary": "...", "stolen": 85000, "frozen": 50000,
+ "outcome": null, "confidence": "MEDIUM", "summary": "...", "stolen": 85000, "frozen": 50000, "disputed": null,
  "banks": ["BCB", "NEON"], "our_role": ["VICTIM"], "attention": ["FREEZE_ENDS_SOON", "UNSURE"],
- "linked_cases": 1, "cost_usd": "0.0143", "opened_at": "2027-01-01T23:10:00+06:00", "closed_at": null}
+ "waits_for_caller": false, "linked_cases": 1, "cost_usd": "0.0143", "calls_of_unknown_cost": 0, "opened_at": "2027-01-01T23:10:00+06:00", "closed_at": null}
 ```
 
-`attention` is computed when the list is read:
+`disputed` is the amount of the freeze that a complaint is about, also after its release. It doesn't count in `frozen`, because the case that made the freeze counts it. `waits_for_caller` is true if the case is open and the caller has not answered a question, or has promised the answer for later. `calls_of_unknown_cost` counts model calls that we stopped waiting for. They are not part of `cost_usd`.
+
+`attention` is computed when the list is read. All values except `UNSURE` are urgent:
 
 | Value | When |
 | --- | --- |
 | `FREEZE_ENDS_SOON` | A temporary freeze in this case is active. Also in a closed case, because closing doesn't keep the freeze |
 | `RULE_CHANGED` | A freeze is `UNDER_REVIEW` |
-| `ACTION_FAILED` | The case is not closed, and an action is `UNKNOWN`, or `FAILED` without a later one of the same type that worked |
-| `UNSURE` | `confidence` is `LOW`, or the newest decision or the closing step has an `uncertainty` |
+| `ACTION_FAILED` | The case is not closed, and an action is `UNKNOWN`, or `FAILED` without a later one that worked, of the same type and for the same account, freeze or question |
+| `WORK_FAILED` | The case is not closed, and an `ERROR` step has no later step of another kind |
+| `UNSURE` | `confidence` is `LOW`, or the newest decision or the closing step has an `uncertainty`. Not while the newest decision is to wait for the caller's statement |
 
 ## What each bank sees
 

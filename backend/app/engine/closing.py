@@ -12,6 +12,7 @@ from app.engine import words
 from app.engine.answers import everything_said, first_message
 from app.engine.context import RunContext
 from app.engine.transfers import MOST_DIFFERENCE, REPORTED
+from app.engine.understanding import Understanding
 from app.engine.words import Say, taka
 from app.records.steps import add_step
 
@@ -19,10 +20,11 @@ SECONDS_TO_SEND = 15  # keep these free at the end, for the request itself
 
 
 async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
+    said = await everything_said(case_id)
     async with new_session() as db:
         case = await db.get_one(Case, case_id)
         language = await _language_of(db, case_id)
-        is_theirs = await _callers_own_the_money(db, case_id)
+        is_theirs = await _callers_own_the_money(db, case_id, said)
         # A temporary freeze ends by itself, so it has saved nothing.
         frozen = await db.scalar(
             select(func.coalesce(func.sum(Freeze.amount), 0)).where(
@@ -36,10 +38,17 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
             .limit(1)
         )
     frozen = int(frozen)
-    if not frozen and last and last.detail["decision"] == "NO_FREEZE":
-        await _reject(run, case, last, language, is_theirs)
+    decision = last.detail["decision"] if last else None
+    was_unsure = decision == "WAIT" or bool(decision == "NO_FREEZE" and last.uncertainty)
+    if not frozen and decision == "NO_FREEZE" and not was_unsure:
+        say = SENT_BY_MISTAKE if said.story == "SENT_BY_MISTAKE" else NOT_A_THEFT
+        await _reject(run, case, last, language, say if is_theirs else words.REPORT_RECEIVED)
         return
     about_the_money = _about_the_money(case.stolen_amount, frozen)
+    uncertainty = last.uncertainty if last else None
+    if not frozen and was_unsure:
+        about_the_money = _not_sure(case.stolen_amount)
+        uncertainty = "It may have been a theft. Somebody at the bank should look at it."
     if case.stolen_amount is None:
         reason = "We could not find a payment that fits what the caller said."
     else:
@@ -50,19 +59,18 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
         outcome=outcome_of_theft(case.stolen_amount, frozen),
         say=about_the_money if is_theirs else words.REPORT_RECEIVED,
         language=language,
-        report=_report(case, frozen),
+        report=f"{_report(case, frozen)} {uncertainty or ''}".strip(),
         reason=reason,
+        uncertainty=uncertainty,
     )
 
 
-async def _reject(
-    run: RunContext, case: Case, decision: CaseStep, language: str, is_theirs: bool
-) -> None:
+async def _reject(run: RunContext, case: Case, decision: CaseStep, language: str, say: Say) -> None:
     await close(
         run,
         case,
         outcome="REJECTED",
-        say=NOT_A_THEFT if is_theirs else words.REPORT_RECEIVED,
+        say=say,
         language=language,
         report=f"{case.summary} Nothing was frozen. {decision.reason}",
         reason=decision.reason or "The records don't show a theft.",
@@ -79,6 +87,31 @@ NOT_A_THEFT = Say(
     en="The bank's records don't show enough signs of a theft, so we have not frozen anybody's "
     "money. If you have new information or papers, please tell your bank.",
 )
+
+
+SENT_BY_MISTAKE = Say(
+    facts=[],
+    bn="আপনি নিজে ভুল নম্বরে টাকা পাঠিয়েছেন বলে জানিয়েছেন, তাই অন্য কারও টাকা আমরা আটকাতে পারি না। ভুল "
+    "লেনদেন ফেরতের জন্য আপনার ব্যাংকে আবেদন করুন।",
+    banglish="Apni nije bhul number e taka pathiyechen bole janiyechen, tai onno karo taka amra "
+    "atkate pari na. Bhul transaction ferot er jonno apnar bank e abedon korun.",
+    en="You told us that you sent the money to a wrong number yourself, so we can't freeze "
+    "another person's money. Please ask your bank about returning a payment sent by mistake.",
+)
+
+
+def _not_sure(amount: int) -> Say:
+    return Say(
+        facts=[],
+        bn=f"আপনার {taka(amount)} এর লেনদেনটি ব্যাংকের রেকর্ডে পেয়েছি, কিন্তু এটি চুরি কি না আমরা নিশ্চিত হতে "
+        "পারিনি, তাই কারও টাকা আটকাইনি। থানায় জিডি করে কপি রাখুন এবং আপনার ব্যাংকে দেখান।",
+        banglish=f"Apnar {taka(amount)} er transaction bank er record e peyechi, kintu eta churi "
+        "kina amra nishchit hote parini, tai karo taka atkaini. Thanay GD kore copy rakhun ebong "
+        "apnar bank e dekhan.",
+        en=f"We found your payment of {taka(amount)} in the bank's records, but we could not be "
+        "sure that it was a theft, so we have not frozen anybody's money. Please report it to the "
+        "police and show the report to your bank.",
+    )
 
 
 async def close_complaint(run: RunContext, case_id: uuid.UUID) -> None:
@@ -260,6 +293,7 @@ async def close_if_known(run: RunContext, case: Case) -> None:
 
 async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
     """Two cases about one transfer would freeze the money twice."""
+    said = await everything_said(case.id)
     async with new_session() as db:
         earlier = await db.scalar(
             select(Case)
@@ -277,7 +311,7 @@ async def close_if_followed(run: RunContext, case: Case, ref: str) -> bool:
         if earlier is None:
             return False
         language = await _language_of(db, case.id)
-        is_theirs = await _callers_own_the_money(db, case.id)
+        is_theirs = await _callers_own_the_money(db, case.id, said)
     await close(
         run,
         case,
@@ -300,9 +334,9 @@ ALREADY_FOLLOWED = Say(
 )
 
 
-async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
+async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID, said: Understanding) -> bool:
     """Everybody in the case gets the same message, so one stranger is enough to say less."""
-    if (await everything_said(case_id)).about == "SOMEONE_ELSES_ACCOUNT":
+    if said.about == "SOMEONE_ELSES_ACCOUNT":
         return False
     from_account = await db.scalar(
         select(CaseTransfer.from_account)

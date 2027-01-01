@@ -19,6 +19,7 @@ from app.logs import setup_logging
 log = logging.getLogger(__name__)
 
 BEAT_SECONDS = 5
+SECONDS_BEFORE_PREPARING_AGAIN = 90
 
 
 async def save_heartbeat() -> None:
@@ -44,13 +45,17 @@ async def keep_beating(stop: asyncio.Event) -> None:
 
 async def prepare_documents(stop: asyncio.Event) -> None:
     await keep_library(stop)
-    if stop.is_set():
-        return
-    try:
-        await prepare_freeze_rules()
-    except SQLAlchemyError:
-        # They are read when the first case needs them.
-        log.exception("Could not prepare the freeze rules")
+    while not stop.is_set():
+        try:
+            if await prepare_freeze_rules():
+                return
+        except SQLAlchemyError:
+            log.exception("Could not prepare the freeze rules")
+        # Until then, they are read when the first case needs them.
+        try:
+            await asyncio.wait_for(stop.wait(), SECONDS_BEFORE_PREPARING_AGAIN)
+        except TimeoutError:
+            pass
 
 
 async def main() -> None:
@@ -63,8 +68,9 @@ async def main() -> None:
     # If the engine fails, the whole process ends and the container starts again.
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(keep_beating(stop))
-        tasks.create_task(loop.run(stop))
-        tasks.create_task(prepare_documents(stop))
+        preparing = tasks.create_task(prepare_documents(stop))
+        await loop.run(stop)
+        preparing.cancel()  # reading a document may take longer than we have to stop
     await engine.dispose()
     log.info("Worker stopped")
 

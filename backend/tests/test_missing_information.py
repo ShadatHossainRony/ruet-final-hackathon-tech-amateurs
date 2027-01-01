@@ -141,7 +141,7 @@ def test_a_report_about_another_theft_is_not_used(
         ("TX-1 20,400 Tk", True),
         ("লেনদেন TX-1, টাকা ২০,৪০০", True),
         ("20400 taka stolen", True),  # no transaction on it
-        ("TX-1 2,040 Tk", False),
+        ("TX-1 2,040 Tk", True),  # a scan may garble the amount
         ("TX-2 20,400 Tk", False),
         ("", True),  # unreadable: the bank has to look at it
     ],

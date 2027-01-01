@@ -6,28 +6,30 @@ import { bankName, isCode, plain } from "./plain";
 import { DocumentButton, type OpenDocument } from "./Steps";
 
 export function Freezes({ item, openDocument }: { item: CaseDetail; openDocument: OpenDocument }) {
-  const documents = new Map(item.steps.flatMap((step) => step.documents).map((doc) => [doc.document_id, doc]));
+  const isComplaint = item.kind === "FREEZE_COMPLAINT";
+  const nothing = !isComplaint
+    ? "Nothing is frozen in this case."
+    : item.status === "CLOSED"
+      ? "We don't know which freeze this was about."
+      : "We have not found the freeze yet.";
   return (
-    <Panel title="Freezes">
-      {item.freezes.length === 0 && <p className="state">Nothing is frozen in this case.</p>}
+    <Panel title={isComplaint ? "The disputed freeze" : "Freezes"}>
+      {item.freezes.length === 0 && <p className="state">{nothing}</p>}
       <ul className="rows">
-        {item.freezes.map((freeze) => {
-          const document = freeze.basis ? documents.get(freeze.basis) : undefined;
-          return (
-            <li key={freeze.id}>
-              <div className="badges">
-                <b>{money(freeze.amount)}</b>
-                <Badge code={freeze.status} />
-                <Badge code={freeze.kind} />
-              </div>
-              <p className="soft">
-                {freeze.account_id} at {bankName(freeze.bank_id)}
-                {freeze.expires_at && freeze.status === "ACTIVE" && `, ends at ${time(freeze.expires_at)}`}
-              </p>
-              {document && <DocumentButton document={document} open={openDocument} />}
-            </li>
-          );
-        })}
+        {item.freezes.map((freeze) => (
+          <li key={freeze.id}>
+            <div className="badges">
+              <b>{money(freeze.amount)}</b>
+              <Badge code={freeze.status} />
+              <Badge code={freeze.kind} />
+            </div>
+            <p className="soft">
+              {freeze.account_id} at {bankName(freeze.bank_id)}
+              {freeze.expires_at && freeze.status === "ACTIVE" && `, ends at ${time(freeze.expires_at)}`}
+            </p>
+            {freeze.rule && <DocumentButton document={freeze.rule} open={openDocument} />}
+          </li>
+        ))}
       </ul>
     </Panel>
   );

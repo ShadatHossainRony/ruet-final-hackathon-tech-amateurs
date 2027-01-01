@@ -8,6 +8,8 @@ from typing import Any
 
 from app.config import get_settings
 
+HIDDEN = "[the answer to a one-time code]"
+
 # Callers also write 569-847 or ৫৬৯৮৪৭.
 _NUMBER = re.compile(r"\d+")
 _NUMBER_WITH_GAPS = re.compile(r"\d(?:[\s-]?\d)+")

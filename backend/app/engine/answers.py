@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 
 # A report becomes POLICE_REPORT, which is what a bank gets, after we compared it.
 UNCHECKED_REPORT, WRONG_REPORT = "UNCHECKED_POLICE_REPORT", "POLICE_REPORT_OF_ANOTHER_THEFT"
+_REPORT = re.compile(r"general diary|police station|\bGD\b|জিডি|সাধারণ ডায়েরি|থানা", re.IGNORECASE)
 # Code compares these. The model has no use for a one-time code.
 NOT_FOR_THE_MODEL = (UNCHECKED_REPORT, WRONG_REPORT, "POLICE_REPORT", "ONE_TIME_CODE")
 
@@ -39,9 +40,13 @@ async def save_answer(
     info: str,
     answer: dict[str, Any],
     at: datetime,
+    message: Message | None = None,
 ) -> None:
-    """A statement of the caller, and every file with it. They count as evidence in this case."""
-    message = await first_message(db, case_id)
+    """A statement of the caller, and every file with it. They count as evidence in this case.
+
+    Without `message`, the one who wrote first has answered.
+    """
+    message = message or await first_message(db, case_id)
     text = answer["text"]
     if info == "ONE_TIME_CODE":
         text = RIGHT_CODE if await _is_right_code(db, case_id, text) else WRONG_CODE
@@ -71,7 +76,11 @@ async def save_answer(
                 body=text,
                 city_at=at,
             )
-            .on_conflict_do_nothing()
+            .on_conflict_do_update(
+                index_elements=["case_id", "evidence_id"],
+                set_={"info": info if kind == "STATEMENT" else UNCHECKED_REPORT},
+                where=(Evidence.info == "ATTACHED") & (info == "POLICE_REPORT"),
+            )
         )
 
 
@@ -88,16 +97,18 @@ async def _is_right_code(db: AsyncSession, case_id: uuid.UUID, answer: str) -> b
 async def caller_update(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
     """The caller has found something that we asked for, or writes by themselves."""
     update_ = event.payload
-    case_id = await db.scalar(
-        select(Message.case_id).where(
+    message = await db.scalar(
+        select(Message).where(
             Message.run_id == run.run_id, Message.message_id == update_["message_id"]
         )
     )
-    if case_id is None:
+    if message is None or message.case_id is None:
+        if message and message.replied_at is None:
+            raise LookupError("the message has no case yet")  # the event is tried again
         log.warning("%s: an update for a message without a case", run.name)
         return
-    await save_answer(db, run, case_id, update_["info"], update_, event.city_at)
-    run.wake(case_id)
+    await save_answer(db, run, message.case_id, update_["info"], update_, event.city_at, message)
+    run.wake(message.case_id)
 
 
 async def read_answers(run: RunContext, case_id: uuid.UUID) -> None:
@@ -151,9 +162,13 @@ async def _download_files(run: RunContext, case_id: uuid.UUID) -> None:
         )
         bank_id = (await first_message(db, case_id)).bank_id
     for file in files:
-        pdf = await run.city.file(file.file_id)
-        read = await extract_pdf(pdf)
-        text = read.text if read.readable else ""
+        try:
+            pdf = await run.city.file(file.file_id)
+            read = await extract_pdf(pdf)
+        except Exception:  # one bad file must not stop the case
+            log.exception("%s: could not read %s. Trying again", run.name, file.file_id)
+            continue
+        text = read.text.replace("\x00", "") if read.readable else ""
         async with new_session.begin() as db:
             await db.execute(
                 update(File)
@@ -168,7 +183,7 @@ async def _download_files(run: RunContext, case_id: uuid.UUID) -> None:
                     evidence_id=file.file_id,
                     kind="FILE",
                     bank_id=bank_id,
-                    info="ATTACHED",
+                    info=UNCHECKED_REPORT if _REPORT.search(text) else "ATTACHED",
                     body=text,
                     city_at=run.clock.now(),
                 )
@@ -218,7 +233,9 @@ def find_mismatch(text: str, reported: Transfer) -> str | None:
         return None
     plain = "".join(str(unicodedata.digit(c)) if c.isdigit() else c for c in text)
     refs = {ref.upper() for ref in re.findall(r"\bTX-\d+", plain, re.IGNORECASE)}
-    if refs and reported.ref not in refs:
+    if reported.ref in refs:
+        return None  # a scan may garble the amount
+    if refs:
         return f"It names another transfer than {reported.ref}."
     amounts = {int(number.replace(",", "")) for number in re.findall(r"\d[\d,]*", plain)}
     if reported.amount not in amounts:
@@ -238,7 +255,7 @@ async def _add_answer_step(row: Evidence, claims: Understanding | None) -> None:
             if is_file
             else f"The caller told us {in_words(row.info)}",
             city_at=row.city_at,
-            uncertainty=unread or (claims.unsure_about if claims else None),
+            uncertainty=unread or shared_doubt(claims),
             bank_id=row.bank_id,
             detail={
                 "info": row.info,
@@ -247,6 +264,13 @@ async def _add_answer_step(row: Evidence, claims: Understanding | None) -> None:
             },
             evidence_ids=[row.evidence_id],
         )
+
+
+def shared_doubt(claims: Understanding | None) -> str | None:
+    """The model's own words may name people, so they stay in the detail of this step."""
+    if claims is None or not claims.unsure_about:
+        return None
+    return "Something in the text is unclear." if claims.read_by_model else claims.unsure_about
 
 
 async def latest_answer(case_id: uuid.UUID, *infos: str) -> str | None:

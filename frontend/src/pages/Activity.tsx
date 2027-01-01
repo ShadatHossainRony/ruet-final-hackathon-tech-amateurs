@@ -138,7 +138,12 @@ function Steps({ steps, withRun }: { steps: Happened["steps"]; withRun: boolean 
   );
 }
 
-const KINDS = { EVENT: "Event of the city", ACTION: "Action at a bank", MODEL_CALL: "Call to the AI model" };
+const KINDS = {
+  EVENT: "Event of the city",
+  ACTION: "Action at a bank",
+  MODEL_CALL: "Call to the AI model",
+  CASE_WORK: "Work on a case",
+};
 
 function Failures({ failures }: { failures: Failure[] }) {
   const [kind, setKind] = useState("");
@@ -155,6 +160,7 @@ function Failures({ failures }: { failures: Failure[] }) {
           ["EVENT", "Events", count("EVENT")],
           ["ACTION", "Actions", count("ACTION")],
           ["MODEL_CALL", "AI model", count("MODEL_CALL")],
+          ["CASE_WORK", "Work on a case", count("CASE_WORK")],
         ]}
       />
       {found.length === 0 ? (
@@ -172,7 +178,7 @@ function Failures({ failures }: { failures: Failure[] }) {
                   <Cell name="Bank">{failure.bank_id ? bankName(failure.bank_id) : "–"}</Cell>
                   <Cell name="Case"><CaseLink id={failure.case_id} name={failure.city_case_id} /></Cell>
                   <Cell name="What">
-                    {say(failure.what).text}
+                    {failure.kind === "CASE_WORK" ? inPlainWords(failure.what) : say(failure.what).text}
                     <small>{KINDS[failure.kind]}{failure.model && `, ${failure.model}`}</small>
                   </Cell>
                   <Cell name="Why">
@@ -187,7 +193,9 @@ function Failures({ failures }: { failures: Failure[] }) {
         </div>
       )}
       {failures.some((failure) => failure.repaired) && (
-        <p className="soft">Repaired means that a later try worked. It does not count as a failure.</p>
+        <p className="soft">
+          Repaired means that a later try worked, or that the work on the case went on. It does not count as a failure.
+        </p>
       )}
     </Panel>
   );

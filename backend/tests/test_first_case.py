@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 
 import httpx
@@ -211,9 +212,9 @@ def test_the_transfer_is_found_by_its_rounded_amount(city, model, work, sql) -> 
     model.claims = THEFT | {"amount_taka": 20_000}
     work(joined(), STARTED, message(transfer_ref=None))
     assert sql("select ref from case_transfers") == [("TX-1",)]
-    assert sql("select uncertainty from case_steps where kind = 'LOOKUP'") == [
-        ("We chose the transfer by what the caller said about it.",)
-    ]
+    assert sql(
+        "select uncertainty from case_steps where kind = 'LOOKUP' and uncertainty is not null"
+    ) == [("We chose the transfer by what the caller said about it.",)]
 
 
 def test_two_transfers_that_fit_are_not_guessed(city, model, work, sql) -> None:
@@ -231,9 +232,16 @@ def test_a_lost_answer_opens_no_second_case(city, model, work, sql) -> None:
     assert sql("select city_case_id from cases") == [("K-1",)]
 
 
-def test_without_the_model_a_named_transfer_is_still_followed(city, model, work, sql) -> None:
+def test_without_the_model_a_named_transfer_is_still_followed(
+    city, model, work, sql, monkeypatch
+) -> None:
+    from app.engine import intake
+
     model.claims = None
     work(joined(), STARTED, message())
+    assert city.cases == {}  # the model gets a few minutes first
+    monkeypatch.setattr(intake, "WAIT_WITH_AN_ID", timedelta(hours=-9))
+    work()
     assert sql("select stolen_amount from cases") == [(20_400,)]
     assert "nobody has read" in sql("select uncertainty from case_steps order by id limit 1")[0][0]
 

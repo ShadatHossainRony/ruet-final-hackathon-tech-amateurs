@@ -1,6 +1,6 @@
 /** What the codes of the API are called on the pages. */
 
-type Tone = "good" | "bad" | "wait" | "plain";
+type Tone = "good" | "bad" | "wait" | "urgent" | "plain";
 type Word = { text: string; tone: Tone };
 
 const word = (text: string, tone: Tone = "plain"): Word => ({ text, tone });
@@ -10,8 +10,9 @@ const WORDS: Record<string, Word> = {
   THEFT: word("Theft"),
   FREEZE_COMPLAINT: word("Complaint about a freeze"),
   OTHER: word("Other"),
-  OPEN: word("Working on it", "wait"),
-  WAITING: word("Waiting for an answer", "wait"),
+  OPEN: word("Working on it"),
+  WAITING: word("Waiting for an answer"),
+  WAITS_FOR_CALLER: word("Waiting for the caller"),
   CLOSED: word("Closed"),
   RECOVERED: word("Money secured", "good"),
   PARTIAL: word("Partly secured", "wait"),
@@ -23,9 +24,10 @@ const WORDS: Record<string, Word> = {
   VICTIM: word("Your customer reported it"),
   HOLDER: word("Money came to your bank"),
   // Why a case needs a look
-  FREEZE_ENDS_SOON: word("Temporary freeze", "wait"),
-  RULE_CHANGED: word("Rule changed", "bad"),
-  ACTION_FAILED: word("Action failed", "bad"),
+  FREEZE_ENDS_SOON: word("Freeze not permanent yet", "urgent"),
+  RULE_CHANGED: word("Rule changed", "urgent"),
+  ACTION_FAILED: word("Action failed", "urgent"),
+  WORK_FAILED: word("The AI got stuck", "urgent"),
   UNSURE: word("Unsure", "wait"),
   LINKED: word("Linked"),
   // Freezes
@@ -120,6 +122,10 @@ const WORDS: Record<string, Word> = {
   CONNECTION_CHECK: word("Connection check"),
   // What a message is about, and the caller's story
   SPAM: word("Spam"),
+  OWN_ACCOUNT: word("Their own account"),
+  SOMEONE_ELSES_ACCOUNT: word("Somebody else's account"),
+  COURT_ORDER: word("A court order"),
+  BANK_INFORMATION: word("A general question"),
   CODE_SHARED: word("Gave a code to somebody"),
   IMPERSONATION: word("Somebody pretended to be a trusted person"),
   PRIZE_OR_JOB: word("A false prize, job or profit"),
@@ -145,6 +151,13 @@ export function say(code: string): Word {
   return WORDS[code] ?? word(spaced.charAt(0).toUpperCase() + spaced.slice(1));
 }
 
+type CaseState = { status: string; outcome: string | null; attention: string[]; waits_for_caller: boolean };
+
+export const statusOf = (item: CaseState) => (item.waits_for_caller ? "WAITS_FOR_CALLER" : item.status);
+
+/** Something can go wrong if nobody acts. A doubt alone is not urgent. */
+export const isUrgent = (item: CaseState) => item.attention.some((reason) => reason !== "UNSURE");
+
 export const BANKS: Record<string, string> = {
   BCB: "Byte City Bank",
   DOEL: "Doel Wallet",
@@ -169,8 +182,14 @@ const taka = new Intl.NumberFormat("en-IN");
 export const money = (amount: number | null) =>
   amount === null ? "Not known yet" : `${taka.format(amount)} Tk`;
 
+/** The amount that a complaint is about. */
+export const disputedMoney = ({ disputed, status }: { disputed: number | null; status: string }) =>
+  disputed === null && status === "CLOSED" ? "Not known" : money(disputed);
+
 /** One call costs far less than a cent. */
 export const dollars = (amount: string | number) => `$${Number(amount).toFixed(4)}`;
+
+export const unknownCost = (calls: number) => `${calls} ${calls === 1 ? "call" : "calls"} of unknown cost`;
 
 // Byte City lives in Bangladesh time, wherever the officer sits.
 const zone = { timeZone: "Asia/Dhaka", hour12: false } as const;

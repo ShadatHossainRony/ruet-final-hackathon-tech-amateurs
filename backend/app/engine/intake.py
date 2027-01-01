@@ -11,6 +11,7 @@ from app.city.models import Transfer
 from app.db.models import Case, CaseBank, CaseTransfer, Evidence, Message
 from app.db.session import new_session
 from app.engine import words
+from app.engine.answers import shared_doubt
 from app.engine.context import RunContext
 from app.engine.questions import answer_question
 from app.engine.transfers import REPORTED, Found, find_transfer
@@ -19,6 +20,7 @@ from app.engine.words import Say, taka
 from app.records.steps import add_step
 
 WAIT_FOR_THE_MODEL = timedelta(minutes=15)
+WAIT_WITH_AN_ID = timedelta(minutes=3)  # then we start from the transfer that it names
 SECONDS_BETWEEN_TRIES = 10
 ANSWER_BEFORE_THE_END = timedelta(minutes=5)
 CASH = "CASH"  # the city's name for money that left the banks
@@ -44,8 +46,9 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
     )
     if claims.read_by_model:
         run.understood[id_] = claims
-    elif not message.transfer_ref and run.clock.now() < min(
-        message.city_at + WAIT_FOR_THE_MODEL, run.clock.ends_at - ANSWER_BEFORE_THE_END
+    elif run.clock.now() < min(
+        message.city_at + (WAIT_WITH_AN_ID if message.transfer_ref else WAIT_FOR_THE_MODEL),
+        run.clock.ends_at - ANSWER_BEFORE_THE_END,
     ):
         # A reply is final, and nobody has read whether this is a theft.
         run.look_again(id_, SECONDS_BETWEEN_TRIES)
@@ -165,7 +168,7 @@ async def _connect(
         .where(Message.id == message.id)
         .values(case_id=case_id, intent=claims.intent, language=claims.language)
     )
-    doubts = [claims.unsure_about]
+    doubts = [shared_doubt(claims)]
     if claims.gives_orders_to_the_system:
         doubts.append("The message tries to give orders to our system. They have no effect.")
     await add_step(

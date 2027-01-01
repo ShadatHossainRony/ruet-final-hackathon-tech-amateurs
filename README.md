@@ -91,6 +91,8 @@ Many cases run side by side. One that waits for a caller or a bank holds up nobo
 
 The code is in [`judgement.py`](backend/app/engine/judgement.py), [`tracing.py`](backend/app/engine/tracing.py) and [`theft.py`](backend/app/engine/theft.py).
 
+Why points, and not the verdict of a model? See [the design decisions](docs/DESIGN.md).
+
 ### When it is unsure
 It asks the caller, one thing after the other: the transfer id, then amount, time and receiver, then a receipt. If the signs still point both ways, it doesn't freeze. It writes down what it was unsure about, and the case is marked `Unsure` in the portal. If stolen and other money mix in an account, the stolen part is shown as an estimate.
 
@@ -124,11 +126,13 @@ The code is in [`complaints.py`](backend/app/engine/complaints.py).
 | Our database is down | The event API answers `503` instead of `200`, so the city sends the event again |
 | A bank is down | The action stays planned and is sent again later. Other cases continue |
 | A bank doesn't answer, so a freeze **may or may not** exist | The action becomes `UNKNOWN`. We ask the banks which requests they received. Only if ours never arrived, we send it again, with the same key. A lost result is fetched two city minutes after it was due |
-| The worker or the whole server restarts | Events, planned actions and the city's clock are in the database. Unfinished events go back into the queue, and open cases continue |
-| A bank changes a rule during a run | The new document counts for this run. Freezes under review are checked and confirmed under the new rule, also in closed cases |
+| The worker or the whole server restarts | Events, planned actions and the city's clock are in the database. Unfinished events go back into the queue, and open cases continue. We ask the city for its time, so a late start doesn't make us late at the end |
+| A bank changes a rule during a run | The new document counts for this run. While a scan is read, other work goes on, and we ask that bank for no freeze. Freezes under review are checked and confirmed under the new rule, also in closed cases |
 | A temporary freeze is about to end | We confirm it. If something is still missing, we ask the bank to renew it |
 | The model fails or gives an invalid answer | It is asked once more. Every attempt is saved with its cost. After that, a message or a complaint waits and is tried again, and replies use fixed texts. If the message came with a transfer id, tracing starts without the model |
-| An event can't be handled | It is tried five times with growing pauses, then shown under `What failed` |
+| An event can't be handled | It is tried five times with growing pauses, then shown under `What failed`. Only the connection of a bank is tried until the run starts, because the clock waits for it |
+| Our own work on a case fails | The case gets a step that says so, and we try again with growing pauses |
+| A run ends before a case is closed | Our records close the case and say honestly that the city got no outcome |
 
 ## Who sees what
 **The rule: the banks share a service, not their customers.** The caller's bank must be able to explain the case to its customer. The bank that holds the money must be able to judge a freeze on its own account. Neither needs the other's customer data for that.
@@ -156,11 +160,19 @@ Code: [`access.py`](backend/app/portal/access.py), [`masking.py`](backend/app/re
 | **Linked cases** | `Cases`: look for the mark `Linked with … cases`. Open one. The panel `Connected cases` names the other case and the account they share. Cases that your bank isn't part of are only counted |
 | **Money map** | Open a theft case. `Where the money went` draws the accounts bank by bank, with amounts, times, what is frozen and what left as cash. The same facts are in a list below |
 | **Officer corrections** | Sign in as an officer and open a case. At a step of the kind `Decision`, choose `This decision is wrong`, say why, and save. In a later similar case, the decision shows `Learned from a correction`, its effect and the case it came from |
-| **Private logs** | Search the logs for a victim's number, as below. Every line of the API and the worker passes [one formatter](backend/app/logs.py) that hides phone numbers, also with spaces, `+880` or Bangla digits |
+| **Private logs** | Search the logs for a victim's number, as below. Every line of the API and the worker passes [one formatter](backend/app/logs.py) that hides phone numbers, also with spaces, dashes, `+880` or Bangla digits. It also cuts the rows that the database repeats in its errors |
 
 Two decisions are similar if the AI decided the same and at least three of these agree: how it happened, type of account, its age, money moved on fast, dealt before. For a complaint: type of account, dealt before, usual amount, money moved on fast. A correction counts only in cases that the officer's bank is part of. It never overrides the protection of honest shops, a bank's rule or missing evidence.
 
-To search the logs: `docker compose logs api worker | grep -E '01[0-9]{3}-?[0-9]{6}'`. It should find nothing.
+To search the logs of **all** containers on the server, also for numbers with spaces, hidden digits or Bangla digits:
+
+```bash
+cd ~/golden-hour
+docker compose --env-file .env -f current/deploy/compose.yaml logs --no-color |
+  LC_ALL=C.UTF-8 grep -P '(?<![\d০-৯])[0০][1১]([\s().,/_–-]{0,3}[\dXx০-৯]){9}(?![\d০-৯])'
+```
+
+It should find nothing. On a laptop, `docker compose logs --no-color` is enough before the `|`.
 
 ## Run it
 
@@ -201,7 +213,7 @@ They come from `.env`, which is never committed. [`.env.example`](.env.example) 
 | `LLM_BASE_URL` | both | Address of its API, if it isn't BD Tokens |
 | `POSTGRES_PASSWORD` | server | Password of the database |
 
-Only `CITY_URL` and `CITY_KEY` change between the Test Runner and the Evaluator.
+Only `CITY_URL` and `CITY_KEY` change between the Test Runner and the Evaluator. [How to switch](#from-the-test-runner-to-the-evaluator).
 
 ### Tests
 
@@ -210,7 +222,7 @@ cd backend && uv run pytest       # starts its own temporary PostgreSQL, without
 cd frontend && npm run build      # from the root again: checks the types, builds the pages
 ```
 
-The tests need neither the city nor the model. Those for PDFs need `pdftotext` (Poppler) and Tesseract with Bangla.
+The tests need neither the city nor the model. You need [uv](https://docs.astral.sh/uv/), which installs the right Python and all libraries by itself. The tests for PDFs need `pdftotext` (Poppler) and Tesseract with Bangla.
 
 ### On a server
 The server needs Docker, open ports 80 and 443, an SSH key that lets you in, and a folder `~/golden-hour` with a `.env` that has the settings above. Your domain must point to it and stand at the top of `deploy/Caddyfile`. Caddy gets the HTTPS certificate by itself.
@@ -221,7 +233,7 @@ The server needs Docker, open ports 80 and 443, an SSH key that lets you in, and
 DEPLOY_SERVER=user@host DEPLOY_KEY=~/.ssh/key deploy/deploy.sh [commit]
 ```
 
-It builds the images, runs the migrations, starts everything and waits until the services are up.
+It builds the images, saves the database, runs the migrations, starts everything and waits until the services are healthy. The newest five copies of the database stay in `~/golden-hour/backups`.
 
 **Stop, start and restart** on the server:
 
@@ -232,7 +244,39 @@ compose stop                  # stop everything
 compose start                 # start it again
 compose restart               # restart everything, or only some: compose restart api worker
 compose up -d                 # after a change in .env
-compose ps                    # what is running
+compose ps                    # what is running, and whether it is healthy
+```
+
+**Create an admin** on the server. The command asks for a password of at least 10 characters:
+
+```bash
+compose exec api python -m app.portal.create_admin "EMAIL" "FULL NAME"
+```
+
+#### From the Test Runner to the Evaluator
+Never during a run, because the worker then loses its connection to it.
+
+1. Change `CITY_URL` and `CITY_KEY` in `~/golden-hour/.env`. Nothing else changes.
+2. Run `compose up -d`. A `restart` is not enough, because it keeps the old values.
+3. Check the connection:
+
+```bash
+compose exec -T worker python -m app.city.check
+```
+
+It prints how many bank documents the city has, or what is wrong, such as `WRONG_KEY`. The documents and the prepared rules stay, and the records of both stay apart. `/api/health` shows `"rules": "5/5"` when the freeze rules of all five banks are ready.
+
+To test the deployed system with the organizers' Test Runner, start [`deploy/test-runner.yaml`](deploy/test-runner.yaml) on the server. It is reachable only through SSH, and the file says how.
+
+#### Go back to a saved database
+This replaces everything that was saved since:
+
+```bash
+compose stop api worker
+compose exec -T db dropdb -U postgres golden_hour
+compose exec -T db createdb -U postgres golden_hour
+gunzip -c backups/FILE.sql.gz | compose exec -T db psql -q -U postgres golden_hour
+compose start api worker
 ```
 
 **The data stays after a restart.** It is in a Docker volume, so it survives a stop, a restart and a new deployment. Only `down -v` would delete it. After a restart, the worker reads the events it missed and continues the open cases.
@@ -257,7 +301,8 @@ docs/                    design documents
 compose.yaml             everything for a laptop
 ```
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, what we chose, what we rejected and why
+- [docs/DESIGN.md](docs/DESIGN.md): **why this way, and why not another?** What we chose, what we rejected, and what it costs
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the parts work together
 - [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md): every table and how they relate
 - [docs/INTERFACES.md](docs/INTERFACES.md): how the parts talk to each other, and the portal API
 - [docs/API.md](docs/API.md): the API reference of Byte City, from the organizers

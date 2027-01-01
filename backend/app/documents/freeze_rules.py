@@ -9,16 +9,20 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 import uuid
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Bank, Document, FreezeRules
 from app.db.session import new_session
+from app.documents.library import NOT_READ_YET
 from app.documents.rules import documents_in_force
 from app.llm import client as llm
 
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 READING = "1"  # change it with the instructions or the form, and all documents are read again
 SECONDS_TO_READ = 60
 MOST_READINGS = 2  # the second one is told what was wrong with the first
+SECONDS_BEFORE_READING_AGAIN = 60
 
 # Many manuals only mention freezes. Those that regulate them name what a request must contain.
 _FREEZE = re.compile(r"freez|froze|ফ্রিজ|স্থগিত", re.IGNORECASE)
@@ -100,37 +105,69 @@ class BankRules(_Form):
     channels: list[ChannelRule]
 
 
-_one_at_a_time = asyncio.Lock()  # two cases at the same bank must not pay for the same reading
+# Two cases at the same bank must not pay for the same reading.
+_one_at_a_time: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+# When texts that nobody could read may be tried again. Each try costs money.
+_not_before: dict[bytes, float] = {}
 
 
-async def prepare_freeze_rules() -> None:
-    """Reads the rules of all banks before a run needs them."""
+async def prepare_freeze_rules() -> bool:
+    """Reads the rules of all banks before a run needs them. False if some are missing."""
+    found = [await rules_of(None, bank_id, datetime.now(UTC)) for bank_id in await _banks()]
+    return all(found)
+
+
+async def count_prepared_banks() -> tuple[int, int]:
+    """How many banks have a saved reading of the rules that count now, and how many there are."""
+    banks = await _banks()
     async with new_session() as db:
-        banks = list(await db.scalars(select(Bank.id).order_by(Bank.id)))
-    for bank_id in banks:
-        await rules_of(None, bank_id, datetime.now(UTC))
+        keys = [
+            _hash(await _documents_about_requests(db, None, bank_id, datetime.now(UTC)))
+            for bank_id in banks
+        ]
+        saved = await db.scalars(
+            select(FreezeRules.documents_hash).where(FreezeRules.documents_hash.in_(keys))
+        )
+        return len(set(saved)), len(banks)
+
+
+async def _banks() -> list[str]:
+    async with new_session() as db:
+        return list(await db.scalars(select(Bank.id).order_by(Bank.id)))
+
+
+async def _documents_about_requests(
+    db: AsyncSession, run_id: uuid.UUID | None, bank_id: str, at: datetime
+) -> list[Document]:
+    return [
+        document
+        for document in await documents_in_force(db, run_id, bank_id, at)
+        if document.issuer == bank_id and _is_about_requests(document)
+    ]
 
 
 async def rules_of(run_id: uuid.UUID | None, bank_id: str, at: datetime) -> BankRules | None:
     """None if the bank has no such rules, or if nobody could read them."""
     async with new_session() as db:
-        documents = [
-            document
-            for document in await documents_in_force(db, run_id, bank_id, at)
-            if document.issuer == bank_id and _is_about_requests(document)
-        ]
+        documents = await _documents_about_requests(db, run_id, bank_id, at)
     if not documents:
         log.warning("%s has no document about freezes", bank_id)
+        return None
+    if any(document.content_hash == NOT_READ_YET for document in documents):
+        log.info("A new rule of %s is still being read", bank_id)
         return None
     key = _hash(documents)
     if saved := await _saved_rules(key):
         return saved
-    async with _one_at_a_time:
+    async with _one_at_a_time[bank_id]:
         if saved := await _saved_rules(key):
             return saved
+        if time.monotonic() < _not_before.get(key, 0):
+            return None
         rules = await _read(documents, run_id)
         if rules is None:
             log.error("Nobody could read the freeze rules of %s", bank_id)
+            _not_before[key] = time.monotonic() + SECONDS_BEFORE_READING_AGAIN
             return None
         async with new_session.begin() as db:
             await db.execute(

@@ -471,6 +471,14 @@ async def _add_wrong_freeze(db: AsyncSession, run: Run) -> Case:
     await add_step(
         db,
         case.id,
+        "LOOKUP",
+        "FZ-9 holds 18,000 Tk on SK-6620",
+        city_at=minute(6),
+        detail={"freeze_id": "FZ-9"},
+    )
+    await add_step(
+        db,
+        case.id,
         "DECISION",
         "Lift the freeze on SK-6620",
         city_at=minute(12),

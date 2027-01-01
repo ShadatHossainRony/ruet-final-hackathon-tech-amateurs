@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { useSearchParams } from "react-router";
-import { type Freeze, useApi, withParams } from "../api";
+import { type Freeze, MOST_ROWS, useApi, withParams } from "../api";
+import { DocumentDrawer } from "../DocumentDrawer";
 import { Badge, CaseLink, Cell, Choices, Loaded, PageTitle } from "../parts";
 import { useMe, useRun } from "../session";
 import { bankName, dateAndTime, money, say } from "../words";
@@ -11,6 +13,7 @@ export function Freezes() {
   const me = useMe();
   const [params, setParams] = useSearchParams();
   const state = params.get("state") ?? "";
+  const [openRule, setOpenRule] = useState<string | null>(null);
   const freezes = useApi<Freeze[]>(withParams("/freezes", { run: run?.id }), live, true);
 
   function choose(value: string) {
@@ -45,20 +48,28 @@ export function Freezes() {
                   ]}
                 />
               </div>
+              {list.length === MOST_ROWS && (
+                <p className="soft">Only the {MOST_ROWS} freezes that changed last are shown and counted.</p>
+              )}
               {found.length === 0 ? (
                 <p className="state" role="status">No freeze is in this state.</p>
               ) : (
-                <FreezeTable freezes={found} withRun={run === null} />
+                <FreezeTable freezes={found} withRun={run === null} openRule={setOpenRule} />
               )}
             </>
           );
         }}
       </Loaded>
+      {openRule && <DocumentDrawer id={openRule} run={run?.id} close={() => setOpenRule(null)} />}
     </>
   );
 }
 
-function FreezeTable({ freezes, withRun }: { freezes: Freeze[]; withRun: boolean }) {
+function FreezeTable({ freezes, withRun, openRule }: {
+  freezes: Freeze[];
+  withRun: boolean;
+  openRule: (id: string) => void;
+}) {
   return (
     <div className="table">
       <table className="stack">
@@ -84,7 +95,7 @@ function FreezeTable({ freezes, withRun }: { freezes: Freeze[]; withRun: boolean
               <Cell name="State"><Badge code={freeze.status} /></Cell>
               <Cell name="Kind"><Badge code={freeze.kind} /></Cell>
               <Cell name="Ends"><End freeze={freeze} /></Cell>
-              <Cell name="Rule">{freeze.basis ?? "–"}</Cell>
+              <Cell name="Rule"><Rule rule={freeze.rule} open={openRule} /></Cell>
               <Cell name="Case">
                 <CaseLink id={freeze.case_id} name={freeze.city_case_id} />
                 {withRun && <small>Run {freeze.run}</small>}
@@ -95,6 +106,12 @@ function FreezeTable({ freezes, withRun }: { freezes: Freeze[]; withRun: boolean
       </table>
     </div>
   );
+}
+
+function Rule({ rule, open }: { rule: Freeze["rule"]; open: (id: string) => void }) {
+  if (!rule) return "–";
+  const { id, title } = rule;
+  return id ? <button className="link" onClick={() => open(id)}>{title}</button> : title;
 }
 
 function whose({ whose, bank_id }: Freeze): string {
