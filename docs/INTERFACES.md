@@ -79,7 +79,7 @@ class LLMResult:
 ```
 
 - It never raises for a model failure. The engine handles all four statuses.
-- GPT-5.6 Luna answers. If it is down or too slow, the second attempt goes to Claude Haiku 5.5, and a broken model rests for a minute. With `strong=True`, GPT-6.3 Astra answers. It costs about seven times as much, so use it only after the first answer was unsure. Look at `model`: if Astra is down, the backup has answered, and the case is still unsure.
+- GPT-5.6 Luna answers. If it is down, too slow or refuses because of a rate limit, the second attempt goes to Claude Haiku 5.5. A broken model rests for a minute. With `strong=True`, GPT-6.3 Astra answers. It costs about seven times as much, so use it only after the first answer was unsure. Look at `model`: if Astra is down, the backup has answered, and the case is still unsure.
 - It saves every attempt with its cost by itself, also the failed ones.
 - It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time that is left after waiting.
 - It replaces phone numbers in `user` before the text leaves our server.

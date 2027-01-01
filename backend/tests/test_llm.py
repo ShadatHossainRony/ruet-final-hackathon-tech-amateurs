@@ -225,10 +225,16 @@ def test_when_everything_is_broken_we_still_try(ask) -> None:
     assert llm._models_for(request) == [MAIN, BACKUP]
 
 
-def test_rate_limit_keeps_the_model(ask) -> None:
+def test_the_backup_answers_after_a_rate_limit_but_the_model_needs_no_rest(ask) -> None:
+    from app.llm import client as llm
+
     limited = httpx.Response(429, headers={"retry-after": "1"})
-    _, sent, _ = ask(limited, answer(GOOD))
-    assert [call["model"] for call in sent] == [MAIN, MAIN]
+    started = time.monotonic()
+    result, sent, _ = ask(limited, answer(GOOD))
+    assert (result.status, [call["model"] for call in sent]) == ("OK", [MAIN, BACKUP])
+    assert time.monotonic() - started >= 1  # both models share the limit of our account
+    request = llm.LLMRequest(purpose="test", system="s", user="u", schema=SCHEMA)
+    assert llm._models_for(request) == [MAIN, BACKUP]
 
 
 def test_strong_model_only_on_request(ask) -> None:
