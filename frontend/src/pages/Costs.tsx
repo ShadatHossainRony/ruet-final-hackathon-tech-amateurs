@@ -30,8 +30,8 @@ export function Costs() {
             <div className="halves">
               <CostOfCases report={report} isOneRun={run !== null} />
               <div>
-                <SmallTable title="By purpose" rows={sumBy(report, (row) => say(row.purpose).text)} />
-                <SmallTable title="By model" rows={sumBy(report, (row) => row.model)} />
+                <SmallTable title="By purpose" first="Purpose" rows={sumBy(report, (row) => say(row.purpose).text)} />
+                <SmallTable title="By model" first="Model" rows={sumBy(report, (row) => row.model)} />
               </div>
             </div>
           </>
@@ -125,14 +125,14 @@ function sumBy(report: CostReport, nameOf: (row: PurposeCost) => string): Row[] 
   return [...rows.values()].sort((a, b) => b.cost - a.cost);
 }
 
-function SmallTable({ title, rows }: { title: string; rows: Row[] }) {
+function SmallTable({ title, first, rows }: { title: string; first: string; rows: Row[] }) {
   return (
     <Panel title={title}>
       {rows.length === 0 && <p className="state">No calls yet.</p>}
       {rows.length > 0 && (
         <table>
           <thead>
-            <tr><th>{title.replace("By ", "")}</th><th className="amount">Calls</th><th className="amount">Cost</th></tr>
+            <tr><th>{first}</th><th className="amount">Calls</th><th className="amount">Cost</th></tr>
           </thead>
           <tbody>
             {rows.map((row) => (
