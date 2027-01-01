@@ -7,7 +7,9 @@ import pgserver
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Connection, create_engine
+from fastapi import Depends
+from fastapi.testclient import TestClient
+from sqlalchemy import Connection, create_engine, text
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -27,3 +29,33 @@ def db(database: str) -> Iterator[Connection]:
         yield connection
         connection.rollback()
     engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def running_app(database: str) -> Iterator[TestClient]:
+    # Imported here, because the address of the database is known only now.
+    from app.main import app
+    from app.portal.access import with_access
+
+    @app.get("/api/test-probe", dependencies=[Depends(with_access)])
+    async def probe() -> str:
+        return "open"
+
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.fixture
+def client(running_app: TestClient, database: str) -> TestClient:
+    """The running app with empty tables and no cookies."""
+    from app.portal import auth
+
+    engine = create_engine(database)
+    with engine.begin() as connection:
+        connection.execute(text("truncate users, runs, heartbeats cascade"))
+        connection.execute(text("update banks set portal_status = 'NONE', portal_status_at = null"))
+    engine.dispose()
+    auth.wrong_sign_ins.reset()
+    auth.sign_ups.reset()
+    running_app.cookies.clear()
+    return running_app

@@ -121,7 +121,7 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | --- | --- | --- |
 | `POST /auth/signup` | anyone | `201`. Fields: `name`, `email`, `password`, `bank_id` |
 | `POST /auth/login`, `POST /auth/logout` | anyone | `200` with the user, `204` |
-| `GET /auth/me` | signed in | User, bank, and whether access is open |
+| `GET /auth/me` | signed in | User, bank, and `access`: `OPEN` or one of the three codes that close the portal |
 | `GET /admin/banks` | admin | Each bank: portal status, officers, connection in the latest run, open cases |
 | `POST /admin/banks/{id}/approve`, `/suspend` | admin | The bank |
 | `POST /admin/users/{id}/approve`, `/reject` | admin | The user |
@@ -145,9 +145,11 @@ Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 | Code | Status | When |
 | --- | --- | --- |
 | `NOT_SIGNED_IN` | 401 | No valid session |
-| `WAITING_FOR_APPROVAL`, `BANK_SUSPENDED` | 403 | Checked on every request, so a suspension works at once |
-| `NOT_ALLOWED` | 403 | Wrong role |
+| `WRONG_LOGIN` | 401 | Wrong email or password. It doesn't say which |
+| `WAITING_FOR_APPROVAL`, `REJECTED`, `BANK_SUSPENDED` | 403 | Checked on every request, so a suspension works at once |
+| `NOT_ALLOWED` | 403 | Wrong role, or a request from another website |
 | `NOT_FOUND` | 404 | Does not exist, **or belongs to another bank** |
+| `EMAIL_TAKEN` | 409 | Sign-up with a known email |
 | `INVALID` | 422 | Wrong input, with `field` |
 | `SLOW_DOWN` | 429 | Too many sign-in attempts |
 
