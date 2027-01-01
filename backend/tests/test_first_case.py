@@ -17,7 +17,7 @@ TRANSFER = {
 THEFT = {
     "intent": "THEFT", "about": "OWN_ACCOUNT", "story": "CODE_SHARED", "language": "en",
     "amount_taka": None, "time": None, "transfer_ids": [], "account_ids": [],
-    "gives_orders_to_the_system": False, "unsure_about": None,
+    "gives_orders_to_the_system": False, "contradicts_itself": False, "unsure_about": None,
 }  # fmt: skip
 QUESTION = THEFT | {"intent": "QUESTION", "about": "BANK_INFORMATION", "story": "UNCLEAR"}
 
@@ -95,13 +95,16 @@ class Model:
     def __init__(self) -> None:
         self.claims: dict | None = THEFT
         self.reply: str | None = None
+        self.verdict: dict | None = None
         self.asked: list = []
 
     async def complete(self, request):
         from app.llm.client import LLMResult
 
         self.asked.append(request)
-        data = self.claims if request.purpose == "triage" else {"reply": self.reply}
+        data = {
+            "triage": self.claims, "decide": self.verdict,
+        }.get(request.purpose, {"reply": self.reply})  # fmt: skip
         ok = data is not None and data != {"reply": None}
         return LLMResult("OK" if ok else "TIMEOUT", data if ok else None, Decimal(0), 1, "fake")
 

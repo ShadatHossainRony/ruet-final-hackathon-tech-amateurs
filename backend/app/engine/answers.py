@@ -12,19 +12,24 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.city.models import Transfer
-from app.db.models import CaseStep, Evidence, File, InboxEvent, Message
+from app.db.models import Action, CaseStep, Evidence, File, InboxEvent, Message
 from app.db.session import new_session
 from app.engine.context import RunContext
-from app.engine.understanding import Understanding, understand
+from app.engine.understanding import Understanding, understand, understand_statement
 from app.engine.words import in_words
 from app.extraction.pdf import extract_pdf
+from app.records.codes import says_code
 from app.records.steps import add_step
+
+# We keep whether a code was right, and never the code.
+RIGHT_CODE, WRONG_CODE = "The right code", "A wrong code, or none"
 
 log = logging.getLogger(__name__)
 
 # A report becomes POLICE_REPORT, which is what a bank gets, after we compared it.
 UNCHECKED_REPORT, WRONG_REPORT = "UNCHECKED_POLICE_REPORT", "POLICE_REPORT_OF_ANOTHER_THEFT"
-POLICE_REPORTS = (UNCHECKED_REPORT, WRONG_REPORT, "POLICE_REPORT")
+# Code compares these. The model has no use for a one-time code.
+NOT_FOR_THE_MODEL = (UNCHECKED_REPORT, WRONG_REPORT, "POLICE_REPORT", "ONE_TIME_CODE")
 
 
 async def save_answer(
@@ -37,7 +42,10 @@ async def save_answer(
 ) -> None:
     """A statement of the caller, and every file with it. They count as evidence in this case."""
     message = await first_message(db, case_id)
-    rows = [(answer["evidence_id"], "STATEMENT", answer["text"])]
+    text = answer["text"]
+    if info == "ONE_TIME_CODE":
+        text = RIGHT_CODE if await _is_right_code(db, case_id, text) else WRONG_CODE
+    rows = [(answer["evidence_id"], "STATEMENT", text)]
     for attachment in answer["attachments"]:
         rows.append((attachment["id"], "FILE", None))
         await db.execute(
@@ -65,6 +73,16 @@ async def save_answer(
             )
             .on_conflict_do_nothing()
         )
+
+
+async def _is_right_code(db: AsyncSession, case_id: uuid.UUID, answer: str) -> bool:
+    sent = await db.scalar(
+        select(Action.result)
+        .where(Action.case_id == case_id, Action.type == "SEND_CODE", Action.result.is_not(None))
+        .order_by(Action.created_at.desc())
+        .limit(1)
+    )
+    return bool(sent) and says_code(answer, sent["code_proof"])
 
 
 async def caller_update(db: AsyncSession, run: RunContext, event: InboxEvent) -> None:
@@ -107,10 +125,13 @@ async def read_answers(run: RunContext, case_id: uuid.UUID) -> None:
         if row.evidence_id in read:
             continue
         claims = None
-        if row.body and row.info not in POLICE_REPORTS:
-            claims = await understand(
-                row.body, run_id=run.run_id, case_id=case_id, message_id=message.id
-            )
+        if row.body and row.info not in NOT_FOR_THE_MODEL:
+            ids = {"run_id": run.run_id, "case_id": case_id, "message_id": message.id}
+            if row.info == "HOW_IT_HAPPENED":
+                story = (await everything_said(case_id)).story
+                claims = await understand_statement(message.body, story, row.body, **ids)
+            else:
+                claims = await understand(row.body, **ids)
             if not claims.read_by_model:
                 continue
         await _add_answer_step(row, claims)
@@ -226,6 +247,20 @@ async def _add_answer_step(row: Evidence, claims: Understanding | None) -> None:
                 "understood": claims.as_detail() if claims else None,
             },
             evidence_ids=[row.evidence_id],
+        )
+
+
+async def latest_answer(case_id: uuid.UUID, *infos: str) -> str | None:
+    async with new_session() as db:
+        return await db.scalar(
+            select(Evidence.body)
+            .where(
+                Evidence.case_id == case_id,
+                Evidence.kind == "STATEMENT",
+                Evidence.info.in_(infos),
+            )
+            .order_by(Evidence.city_at.desc())
+            .limit(1)
         )
 
 

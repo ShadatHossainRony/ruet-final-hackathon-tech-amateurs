@@ -82,6 +82,26 @@ REPORT_RECEIVED = Say(
     en="We have received your report. We can only talk about an account with its owner. The owner "
     "can write to us from their own login.",
 )
+NOT_RELEASED = Say(
+    facts=[],
+    bn="আপনার অনুরোধ আমরা পেয়েছি, কিন্তু প্রয়োজনীয় যাচাই শেষ হয়নি। তাই কিছু ছাড়তে পারিনি। "
+    "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
+    banglish="Apnar onurodh amra peyechi, kintu dorkari jachai shesh hoyni. Tai kichu charte "
+    "parini. Porichoypotro ar takar utsher kagoj niye apnar bank er branch e jogajog korun.",
+    en="We have received your request, but could not complete the checks it needs, so we have "
+    "not released anything. Please take your ID and papers about where the money came from to "
+    "your bank's branch.",
+)
+NOT_CONFIRMED = Say(
+    facts=[],
+    bn="আপনার অনুরোধ আমরা যাচাই করেছি, কিন্তু টাকার উৎস নিশ্চিত করতে পারিনি। তাই ফ্রিজ এখনো আছে। "
+    "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
+    banglish="Apnar onurodh amra jachai korechi, kintu takar utsho nishchit korte parini. Tai "
+    "freeze ekhono ache. Porichoypotro ar takar utsher kagoj niye apnar bank er branch e "
+    "jogajog korun.",
+    en="We have checked your request, but could not confirm where the money came from, so the "
+    "freeze stays. Please take your ID and papers about the money to your bank's branch.",
+)
 COURT = Say(
     facts=[],
     bn="আদালতের আদেশ আদালত নিজেই ব্যাংকের আইন বিভাগে পাঠায়। আমরা কপি বা বার্তার ভিত্তিতে কোনো "
@@ -142,8 +162,13 @@ def stays_with_the_facts(reply: str, facts: list[str]) -> bool:
     accounts = {account.upper() for account in _ACCOUNT.findall(known)}
     if any(account.upper() not in accounts for account in _ACCOUNT.findall(text)):
         return False
-    numbers = {number.replace(",", "") for number in _BIG_NUMBER.findall(known)}
-    return all(number.replace(",", "") in numbers for number in _BIG_NUMBER.findall(text))
+    return numbers_in(reply) <= numbers_in(known)
+
+
+def numbers_in(text: str) -> set[str]:
+    """Of three digits or more, without commas. Bangla digits count too."""
+    found = _BIG_NUMBER.findall(text.translate(_LATIN_DIGITS))
+    return {number.replace(",", "") for number in found}
 
 
 def in_words(code: str) -> str:

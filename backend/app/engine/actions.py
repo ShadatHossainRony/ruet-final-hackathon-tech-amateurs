@@ -76,6 +76,15 @@ async def start(
     await _send(run, case, action)
 
 
+async def ask(run: RunContext, case: Case, info: str, title: str) -> bool:
+    """Asks the caller for each thing once. False if we had asked before."""
+    asked = await actions_of(case.id, "ASK_CALLER")
+    if any(action.request["info"] == info for action in asked):
+        return False
+    await start(run, case, "ASK_CALLER", {"info": info}, title, kind="QUESTION")
+    return True
+
+
 async def _send(run: RunContext, case: Case, action: Action) -> None:
     values: dict[str, Any] = {"attempts": action.attempts + 1}
     try:

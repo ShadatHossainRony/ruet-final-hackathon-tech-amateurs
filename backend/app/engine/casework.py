@@ -14,6 +14,7 @@ from app.db.models import Case, Message
 from app.db.session import new_session
 from app.engine.actions import check_starting_freezes, continue_open_actions
 from app.engine.closing import close_complaint, close_theft
+from app.engine.complaints import work_on_complaint
 from app.engine.context import RunContext
 from app.engine.theft import confirm_again, has_open_freeze_work, work_on_theft
 
@@ -51,6 +52,8 @@ async def advance(run: RunContext, case_id: uuid.UUID) -> None:
     elif case.kind == "THEFT":
         if await work_on_theft(run, case):
             await close_theft(run, case_id)
+    else:
+        await work_on_complaint(run, case)
 
 
 async def _messages_of(case_id: uuid.UUID) -> list[str]:

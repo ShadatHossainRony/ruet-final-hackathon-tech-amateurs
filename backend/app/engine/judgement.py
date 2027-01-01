@@ -5,11 +5,13 @@ happens to an account that behaves like an honest shop or agent.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from statistics import median
 
 from app.city.models import Account
+from app.documents.rules import CITY_TIME
 from app.engine.tracing import CASH, Place
+from app.engine.understanding import TRICKED
 
 ENOUGH = 4
 CERTAIN = 6
@@ -24,7 +26,6 @@ _STORIES = {
     "SENT_BY_MISTAKE": (-3, "the caller sent the money themselves, by mistake"),
     "GOODS_DISPUTE": (-3, "the caller paid for goods or services"),
 }
-_TRICKED = {"CODE_SHARED", "IMPERSONATION", "PRIZE_OR_JOB", "UNKNOWN_PAYMENT"}
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,8 @@ class Claim:
     """What the caller says, from the message and a later statement."""
 
     story: str
-    told_later: str | None = None  # the story in the statement
+    has_statement: bool = False
+    contradicts_itself: bool = False
     agrees_with_record: bool = False
 
 
@@ -59,17 +61,15 @@ class Judgement:
 
 
 def signs_of_claim(claim: Claim, earlier_payments: int | None) -> list[Sign]:
-    story = claim.told_later if claim.told_later not in (None, "UNCLEAR") else claim.story
     signs = []
-    if story in _STORIES:
-        signs.append(Sign("STORY", *_STORIES[story]))
+    if claim.story in _STORIES:
+        signs.append(Sign("STORY", *_STORIES[claim.story]))
     if claim.agrees_with_record:
         signs.append(Sign("STORY", 1, "the amount in the message agrees with the record"))
-    if claim.told_later and claim.told_later != "UNCLEAR":
-        if (claim.story in _TRICKED) != (story in _TRICKED) and claim.story != "UNCLEAR":
-            signs.append(Sign("STORY", -2, "the statement contradicts the message"))
-        elif story in _TRICKED:
-            signs.append(Sign("STORY", 1, "the statement supports the message"))
+    if claim.contradicts_itself:
+        signs.append(Sign("STORY", -2, "the statement contradicts the message"))
+    elif claim.has_statement and claim.story in TRICKED:
+        signs.append(Sign("STORY", 1, "the statement supports the message"))
     if earlier_payments == 0:
         signs.append(Sign("RELATIONSHIP", 1, "the two accounts never dealt before"))
     elif earlier_payments and earlier_payments >= 2:
@@ -113,8 +113,8 @@ def _profile(place: Place, now: datetime) -> list[Sign]:
     account, signs = place.account, []
     if (now.date() - account.opened).days <= 90:
         signs.append(Sign("PROFILE", 1, "the account is less than 90 days old"))
-    changed = _day(account.sim_changed)
-    if changed and (now.date() - changed).days <= 7:
+    changed = day_of(account.sim_changed)
+    if changed and (now - changed).days <= 7:
         signs.append(Sign("PROFILE", 1, "its SIM card was changed in the last seven days"))
     *earlier, latest = _monthly_income(account)
     if earlier and latest > 3 * max(median(earlier), 1):
@@ -187,8 +187,9 @@ def features(judgement: Judgement, story: str, account: Account, now: datetime) 
     }
 
 
-def _day(text: str | None) -> date | None:
+def day_of(text: str | None) -> datetime | None:
     try:
-        return datetime.fromisoformat(text).date() if text else None
+        found = datetime.fromisoformat(text) if text else None
     except ValueError:
         return None
+    return found.replace(tzinfo=CITY_TIME) if found and found.tzinfo is None else found
