@@ -12,6 +12,7 @@ from app.db.models import Case, CaseBank, CaseTransfer, Evidence, Message
 from app.db.session import new_session
 from app.engine import words
 from app.engine.context import RunContext
+from app.engine.questions import about_own_accounts, about_the_bank
 from app.engine.transfers import REPORTED, Found, find_transfer
 from app.engine.understanding import Understanding, understand
 from app.engine.words import Say, taka
@@ -54,18 +55,25 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
     elif claims.intent == "FREEZE_COMPLAINT":
         await _open_complaint(run, message, claims)
     else:
-        await _reply(run, message, claims, _what_to_say(message, claims))
+        say, sources = await _what_to_say(run, message, claims)
+        await _reply(run, message, claims, say, sources)
 
 
-def _what_to_say(message: Message, claims: Understanding) -> Say:
+async def _what_to_say(
+    run: RunContext, message: Message, claims: Understanding
+) -> tuple[Say, list[str]]:
     others = set(claims.account_ids) - set(message.customer_accounts)
     if claims.about == "COURT_ORDER":
-        return words.COURT
+        return words.COURT, []
     if claims.about == "GOODS_DISPUTE":
-        return words.DISPUTE
+        return words.DISPUTE, []
     if claims.about == "SOMEONE_ELSES_ACCOUNT" or others:
-        return words.ONLY_THE_OWNER
-    return words.RECEIVED
+        return words.ONLY_THE_OWNER, []
+    if claims.intent == "QUESTION" and claims.about == "OWN_ACCOUNT":
+        return await about_own_accounts(run, message), message.customer_accounts
+    if claims.intent == "QUESTION":
+        return await about_the_bank(run, message)
+    return words.RECEIVED, []
 
 
 async def _reply(

@@ -30,6 +30,8 @@ from app.engine.answers import (
     first_message,
     read_answers,
 )
+from app.engine.closing import close_if_known
+from app.engine.complaints import find_released
 from app.engine.context import RunContext
 from app.engine.intake import add_lookup_step, save_reported_transfer
 from app.engine.judgement import (
@@ -41,6 +43,7 @@ from app.engine.judgement import (
     signs_of_account,
     signs_of_claim,
 )
+from app.engine.questions import ask
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
 from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
 from app.engine.words import taka
@@ -57,7 +60,8 @@ NEXT_QUESTIONS = (
     ],
     [("PAYMENT_PROOF", "We ask the caller for a receipt")],
 )
-RENEW_BEFORE_THE_END = timedelta(minutes=10)
+# Asking takes six minutes, and a freeze has ended ten minutes earlier than its document says.
+RENEW_BEFORE_THE_END = timedelta(minutes=20)
 WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
 FREEZING_TAKES = timedelta(minutes=6)
@@ -81,6 +85,7 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
     await read_answers(run, case.id)
     reported = await reported_transfer(run, case.id) or await _find_missing_transfer(run, case)
     if reported is None:
+        await close_if_known(run, case)
         return False
     await check_police_reports(case.id, reported)
     now = run.clock.now()
@@ -128,15 +133,6 @@ async def reported_transfer(run: RunContext, case_id: uuid.UUID) -> Transfer | N
             )
         )
     return await run.city.transfer(ref) if ref else None
-
-
-async def ask(run: RunContext, case: Case, info: str, title: str) -> bool:
-    """Asks for each thing once. False if we had asked before."""
-    asked = await actions_of(case.id, "ASK_CALLER")
-    if any(action.request["info"] == info for action in asked):
-        return False
-    await start(run, case, "ASK_CALLER", {"info": info}, title, kind="QUESTION")
-    return True
 
 
 async def _find_missing_transfer(run: RunContext, case: Case) -> Transfer | None:
@@ -295,7 +291,7 @@ async def _decide(
         *signs_of_claim(claim, await _earlier_payments(run, reported)),
         *signs_of_account(first, now),
     ]
-    judgement = judge(signs, has_statement=claim.told_later is not None or await _no_answer(case))
+    judgement = judge(signs, has_statement=claim.has_statement or await _no_answer(case))
     left = sum(place.remaining for place in trail.places)
     await _save_decision(run, case, judgement, claim, first, left)
     return judgement
@@ -317,8 +313,9 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
     ]
     amount = (await everything_said(case_id)).amount_taka
     return Claim(
-        story=first["story"],
-        told_later=later[-1]["story"] if later else None,
+        story=later[-1]["story"] if later else first["story"],
+        has_statement=bool(later),
+        contradicts_itself=bool(later) and later[-1]["contradicts_itself"],
         agrees_with_record=bool(amount)
         and abs(amount - reported.amount) <= reported.amount * MOST_DIFFERENCE,
     )
@@ -381,9 +378,7 @@ async def _save_decision(
             city_at=run.clock.now(),
             reason=judgement.reason,
             uncertainty=" ".join(doubts) or None,
-            features=features(
-                judgement, claim.told_later or claim.story, first.account, run.clock.now()
-            ),
+            features=features(judgement, claim.story, first.account, run.clock.now()),
             detail={"decision": judgement.decision, "points": judgement.points},
             evidence_ids=[*first.arrivals, account_id],
         )
@@ -399,6 +394,8 @@ async def _freeze(run: RunContext, case: Case, place: Place) -> None:
     account, now = place.account, run.clock.now()
     held = await held_on(case.id, account.account_id)
     if held.is_waiting or now + FREEZING_TAKES > run.clock.ends_at or _gives_up(held):
+        return
+    if await find_released(run, account.account_id):
         return
     amount = place.remaining - held.amount
     if account.balance is not None:

@@ -9,8 +9,9 @@ from app.city.errors import CityError, MaybeHappened
 from app.db.models import Case, CaseStep, CaseTransfer, Evidence, Freeze, Message
 from app.db.session import new_session
 from app.engine import words
+from app.engine.answers import everything_said, first_message
 from app.engine.context import RunContext
-from app.engine.transfers import REPORTED
+from app.engine.transfers import MOST_DIFFERENCE, REPORTED
 from app.engine.words import Say, taka
 from app.records.steps import add_step
 
@@ -39,6 +40,10 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
         await _reject(run, case, last, language, is_theirs)
         return
     about_the_money = _about_the_money(case.stolen_amount, frozen)
+    if case.stolen_amount is None:
+        reason = "We could not find a payment that fits what the caller said."
+    else:
+        reason = f"{taka(frozen)} of {taka(case.stolen_amount)} is frozen for good."
     await close(
         run,
         case,
@@ -46,7 +51,7 @@ async def close_theft(run: RunContext, case_id: uuid.UUID) -> None:
         say=about_the_money if is_theirs else words.REPORT_RECEIVED,
         language=language,
         report=_report(case, frozen),
-        reason=f"{taka(frozen)} of {taka(case.stolen_amount or 0)} is frozen for good.",
+        reason=reason,
     )
 
 
@@ -85,7 +90,7 @@ async def close_complaint(run: RunContext, case_id: uuid.UUID) -> None:
         run,
         case,
         outcome="RELEASE_REFUSED",
-        say=NOT_RELEASED,
+        say=words.NOT_RELEASED,
         language=language,
         report=f"{case.summary} Nothing was released, because the checks were not completed.",
         reason="The checks that a release needs were not completed.",
@@ -93,19 +98,9 @@ async def close_complaint(run: RunContext, case_id: uuid.UUID) -> None:
     )
 
 
-NOT_RELEASED = Say(
-    facts=[],
-    bn="আপনার অনুরোধ আমরা পেয়েছি, কিন্তু প্রয়োজনীয় যাচাই শেষ হয়নি। তাই কিছু ছাড়তে পারিনি। "
-    "পরিচয়পত্র ও টাকার উৎসের কাগজ নিয়ে আপনার ব্যাংকের শাখায় যোগাযোগ করুন।",
-    banglish="Apnar onurodh amra peyechi, kintu dorkari jachai shesh hoyni. Tai kichu charte "
-    "parini. Porichoypotro ar takar utsher kagoj niye apnar bank er branch e jogajog korun.",
-    en="We have received your request, but could not complete the checks it needs, so we have "
-    "not released anything. Please take your ID and papers about where the money came from to "
-    "your bank's branch.",
-)
-
-
 def outcome_of_theft(stolen: int | None, frozen: int) -> str:
+    if stolen is None:
+        return "REJECTED"  # nothing shows that money left
     if not frozen:
         return "LOST"
     return "RECOVERED" if frozen >= (stolen or 0) else "PARTIAL"
@@ -221,8 +216,52 @@ async def _language_of(db: AsyncSession, case_id: uuid.UUID) -> str:
     return language or "en"
 
 
+async def close_if_known(run: RunContext, case: Case) -> None:
+    """A relative often reports the same theft as the owner. One case follows the money."""
+    said = await everything_said(case.id)
+    if said.about != "SOMEONE_ELSES_ACCOUNT":
+        return
+    async with new_session() as db:
+        message = await first_message(db, case.id)
+        rows = await db.execute(
+            select(Case, Message.customer_name, Message.customer_accounts)
+            .join(Message, Message.case_id == Case.id)
+            .where(
+                Case.run_id == run.run_id,
+                Case.kind == "THEFT",
+                Case.id != case.id,
+                Case.stolen_amount.is_not(None),
+            )
+        )
+        same = next(
+            (
+                other
+                for other, name, accounts in rows.all()
+                if name.lower() in message.body.lower() or set(accounts) & set(said.account_ids)
+                if said.amount_taka is None
+                or abs(other.stolen_amount - said.amount_taka)
+                <= other.stolen_amount * MOST_DIFFERENCE
+            ),
+            None,
+        )
+    if same is None:
+        return
+    await close(
+        run,
+        case,
+        outcome="DUPLICATE",
+        say=words.REPORT_RECEIVED,
+        language=said.language,
+        report=f"{case.summary} The owner of the account has reported the same theft. "
+        f"{same.city_case_id} follows the money.",
+        reason=f"The owner of the account has reported the same theft in {same.city_case_id}.",
+    )
+
+
 async def _callers_own_the_money(db: AsyncSession, case_id: uuid.UUID) -> bool:
     """Everybody in the case gets the same message, so one stranger is enough to say less."""
+    if (await everything_said(case_id)).about == "SOMEONE_ELSES_ACCOUNT":
+        return False
     from_account = await db.scalar(
         select(CaseTransfer.from_account)
         .join(

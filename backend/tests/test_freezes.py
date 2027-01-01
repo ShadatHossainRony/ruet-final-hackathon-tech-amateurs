@@ -208,6 +208,9 @@ class CityWithBanks(City):
                              "ready_at": "2027-01-01T23:10:00+06:00", "result": None}  # fmt: skip
             case ["POST", "cases", _, "actions"]:
                 self.sent.append(body)
+                if body["type"] == "RELEASE_FREEZE":
+                    for account in self.accounts.values():
+                        account["freezes"] = []
                 id_ = f"A-{len(self.sent)}"
                 waiting = self.results.get(body["type"], [])
                 if waiting:
