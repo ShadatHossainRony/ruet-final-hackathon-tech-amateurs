@@ -1,10 +1,10 @@
 """Reads a customer's message. Everything found here is a claim, and is checked later."""
 
 import re
+import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from app.db.models import Message
 from app.llm import client as llm
 
 SYSTEM = """You read messages that customers of five banks in Bangladesh send to their bank, in
@@ -96,25 +96,33 @@ class Understanding:
         return asdict(self)
 
 
-async def understand(message: Message) -> Understanding:
+async def understand(
+    text: str,
+    *,
+    run_id: uuid.UUID,
+    message_id: uuid.UUID,
+    case_id: uuid.UUID | None = None,
+    transfer_ref: str | None = None,
+) -> Understanding:
     """Never fails. Without the model, a named transfer is enough to start looking."""
     result = await llm.complete(
         llm.LLMRequest(
             purpose="triage",
             system=SYSTEM,
-            user=message.body,
+            user=text,
             schema=SCHEMA,
-            run_id=message.run_id,
-            message_id=message.id,
+            run_id=run_id,
+            case_id=case_id,
+            message_id=message_id,
         )
     )
     if result.status == "OK":
         return Understanding(**result.data)
     return Understanding(
-        intent="THEFT" if message.transfer_ref else "OTHER",
-        about="OWN_ACCOUNT" if message.transfer_ref else "NONE",
-        language="bn" if re.search(r"[\u0980-\u09ff]", message.body) else "en",
-        transfer_ids=re.findall(r"\bTX-\d+\b", message.body),
+        intent="THEFT" if transfer_ref else "OTHER",
+        about="OWN_ACCOUNT" if transfer_ref else "NONE",
+        language="bn" if re.search(r"[\u0980-\u09ff]", text) else "en",
+        transfer_ids=re.findall(r"\bTX-\d+\b", text),
         unsure_about="The language model did not answer, so nobody has read the message.",
         read_by_model=False,
     )

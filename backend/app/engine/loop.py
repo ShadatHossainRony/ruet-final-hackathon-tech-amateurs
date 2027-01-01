@@ -24,6 +24,7 @@ from app.engine.catch_up import (
 from app.engine.context import RunContext
 from app.engine.desk import Desk
 from app.engine.handlers import HANDLERS
+from app.engine.rulebook import read_new_documents
 from app.events.inbox import source_id
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ async def run(stop: asyncio.Event) -> None:
             tasks.create_task(_repeat(engine.handle_new_events, LOOK_EVERY, stop))
             tasks.create_task(_repeat(engine.start_due_work, LOOK_EVERY, stop))
             tasks.create_task(_repeat(engine.catch_up, CATCH_UP_EVERY, stop))
+            tasks.create_task(_repeat(read_new_documents, 2, stop))
 
 
 async def _repeat(work, seconds: float, stop: asyncio.Event) -> None:
