@@ -48,7 +48,7 @@ async def take_message(run: RunContext, id_: uuid.UUID) -> None:
         return
 
     if claims.intent == "THEFT":
-        found = await find_transfer(run, message, claims)
+        found = await find_transfer(run, message.customer_accounts, claims, message.transfer_ref)
         async with run.grouping:
             await _add_to_case(run, message, claims, found)
     elif claims.intent == "FREEZE_COMPLAINT":
@@ -114,9 +114,9 @@ async def _add_to_case(
         await _add_bank(db, case.id, message.bank_id, "VICTIM")
         await _connect(db, run, message, claims, case.id)
         if is_new and found.transfer:
-            await _save_reported_transfer(db, run, case.id, found.transfer)
+            await save_reported_transfer(db, run, case.id, found.transfer)
         if is_new:
-            await _add_lookup_step(db, run, case.id, found)
+            await add_lookup_step(db, run, case.id, found)
     run.wake(case.id)
 
 
@@ -178,7 +178,7 @@ async def _connect(
     )
 
 
-async def _save_reported_transfer(
+async def save_reported_transfer(
     db: AsyncSession, run: RunContext, case_id: uuid.UUID, transfer: Transfer
 ) -> None:
     await _add_bank(db, case_id, transfer.from_bank, "VICTIM")
@@ -209,7 +209,7 @@ async def _save_reported_transfer(
     )
 
 
-async def _add_lookup_step(
+async def add_lookup_step(
     db: AsyncSession, run: RunContext, case_id: uuid.UUID, found: Found
 ) -> None:
     transfer = found.transfer

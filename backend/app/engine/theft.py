@@ -1,6 +1,7 @@
 """Works on a theft: asks, follows the money, decides, freezes, and makes freezes last."""
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -20,11 +21,17 @@ from app.db.models import (
     Freeze,
 )
 from app.db.session import new_session
-from app.documents.freeze_check import FreezePlan, plan_confirmation, plan_freeze
+from app.documents.freeze_check import FreezePlan, Plan, plan_confirmation, plan_freeze
 from app.documents.freeze_rules import rules_of
 from app.engine.actions import OPEN, actions_of, start
-from app.engine.answers import read_statements
+from app.engine.answers import (
+    check_police_reports,
+    everything_said,
+    first_message,
+    read_answers,
+)
 from app.engine.context import RunContext
+from app.engine.intake import add_lookup_step, save_reported_transfer
 from app.engine.judgement import (
     Claim,
     Judgement,
@@ -35,12 +42,21 @@ from app.engine.judgement import (
     signs_of_claim,
 )
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
-from app.engine.transfers import MOST_DIFFERENCE, REPORTED
+from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
 from app.engine.words import taka
 from app.records.steps import add_step
 
 FREEZE_ACTIONS = ("REQUEST_FREEZE", "CONFIRM_FREEZE", "ESCALATE")
 LEAST_WORTH_FREEZING = 100
+# When we don't know the transfer: one round after the other, each only if the last didn't help.
+NEXT_QUESTIONS = (
+    [("TRANSACTION_ID", "We ask the caller for the id of the transfer")],
+    [
+        ("AMOUNT_AND_TIME", "We ask the caller how much it was, and when"),
+        ("RECIPIENT", "We ask the caller who got the money"),
+    ],
+    [("PAYMENT_PROOF", "We ask the caller for a receipt")],
+)
 RENEW_BEFORE_THE_END = timedelta(minutes=10)
 WATCH_MINUTES = 30
 MOST_TRIES = 3  # for one account, when its bank refuses
@@ -60,11 +76,13 @@ class Held:
 
 async def work_on_theft(run: RunContext, case: Case) -> bool:
     """True when nothing more can change, so that the case can be closed."""
-    await _ask_how_it_happened(run, case)
-    await read_statements(run, case.id)
-    reported = await reported_transfer(run, case.id)
+    # Always: some banks need the statement, and a lie often shows here.
+    await ask(run, case, "HOW_IT_HAPPENED", "We ask the caller how it happened")
+    await read_answers(run, case.id)
+    reported = await reported_transfer(run, case.id) or await _find_missing_transfer(run, case)
     if reported is None:
         return False
+    await check_police_reports(case.id, reported)
     now = run.clock.now()
     trail = await trace(run, case, reported, lambda place: bool(honest_signs(place, now)))
     await _save_trail(run, case, trail)
@@ -112,18 +130,41 @@ async def reported_transfer(run: RunContext, case_id: uuid.UUID) -> Transfer | N
     return await run.city.transfer(ref) if ref else None
 
 
-async def _ask_how_it_happened(run: RunContext, case: Case) -> None:
-    """Always: some banks need the statement, and a lie often shows here."""
+async def ask(run: RunContext, case: Case, info: str, title: str) -> bool:
+    """Asks for each thing once. False if we had asked before."""
     asked = await actions_of(case.id, "ASK_CALLER")
-    if not any(action.request["info"] == "HOW_IT_HAPPENED" for action in asked):
-        await start(
-            run,
-            case,
-            "ASK_CALLER",
-            {"info": "HOW_IT_HAPPENED"},
-            "We ask the caller how it happened",
-            kind="QUESTION",
+    if any(action.request["info"] == info for action in asked):
+        return False
+    await start(run, case, "ASK_CALLER", {"info": info}, title, kind="QUESTION")
+    return True
+
+
+async def _find_missing_transfer(run: RunContext, case: Case) -> Transfer | None:
+    """With what the caller has added since. Otherwise asks for the next thing."""
+    async with new_session() as db:
+        message = await first_message(db, case.id)
+    found = await find_transfer(run, message.customer_accounts, await everything_said(case.id))
+    if found.transfer is None:
+        if await actions_of(case.id, "ASK_CALLER", statuses=OPEN):
+            return None
+        for questions in NEXT_QUESTIONS:
+            asked = [await ask(run, case, info, title) for info, title in questions]
+            if any(asked):
+                return None
+        return None
+    async with new_session.begin() as db:
+        await save_reported_transfer(db, run, case.id, found.transfer)
+        await add_lookup_step(db, run, case.id, found)
+        case.stolen_amount = found.transfer.amount
+        case.summary = (
+            f"A customer of {message.bank_id} reports a theft of {taka(found.transfer.amount)}."
         )
+        await db.execute(
+            update(Case)
+            .where(Case.id == case.id)
+            .values(stolen_amount=case.stolen_amount, summary=case.summary)
+        )
+    return found.transfer
 
 
 # The money
@@ -267,10 +308,14 @@ async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
             .where(CaseStep.case_id == case_id, CaseStep.kind.in_(("MESSAGE", "ANSWER")))
             .order_by(CaseStep.id)
         )
-        understood = [(kind, detail.get("understood")) for kind, detail in steps]
-    first = next(claims for kind, claims in understood if kind == "MESSAGE")
-    later = [claims for kind, claims in understood if kind == "ANSWER" and claims]
-    amount = first["amount_taka"]
+        said = list(steps)
+    first = next(detail["understood"] for kind, detail in said if kind == "MESSAGE")
+    later = [
+        detail["understood"]
+        for kind, detail in said
+        if kind == "ANSWER" and detail.get("info") == "HOW_IT_HAPPENED" and detail["understood"]
+    ]
+    amount = (await everything_said(case_id)).amount_taka
     return Claim(
         story=first["story"],
         told_later=later[-1]["story"] if later else None,
@@ -365,8 +410,9 @@ async def _freeze(run: RunContext, case: Case, place: Place) -> None:
     plan = next((plan for plan in plans if plan.is_ready), None)
     if plan is None and any(plan.missing == ["APPROVAL"] for plan in plans):
         plan = await _get_approval(run, case, account, amount, plans)
+    await _ask_for_evidence(run, case, plans if plan is None or plan.kind == "TEMPORARY" else [])
     if plan is None:
-        return  # a statement or a report is missing, or this bank offers no way
+        return  # something is missing, or this bank offers no way
     await _request_freeze(
         run,
         case,
@@ -377,6 +423,15 @@ async def _freeze(run: RunContext, case: Case, place: Place) -> None:
         title=f"We ask {account.bank} to freeze {taka(plan.amounts[0])} on {account.account_id}",
         reason=f"{taka(place.remaining)} of the stolen money is still there.",
     )
+
+
+async def _ask_for_evidence(run: RunContext, case: Case, plans: Sequence[Plan]) -> None:
+    missing = {kind for plan in plans for kind in plan.missing}
+    if "POLICE_REPORT" in missing:
+        await ask(run, case, "POLICE_REPORT", "We ask the caller for the police report")
+    if "STATEMENT" in missing and await _no_answer(case):
+        # Every answer is a statement, also to another question.
+        await ask(run, case, "AMOUNT_AND_TIME", "We ask the caller how much it was, and when")
 
 
 async def _request_freeze(
@@ -519,7 +574,9 @@ async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
             document_ids=[plan.basis],
             evidence_ids=plan.evidence,
         )
-    elif freeze.expires_at and freeze.expires_at - now <= RENEW_BEFORE_THE_END:
+        return
+    await _ask_for_evidence(run, case, plans if plan is None else [])
+    if freeze.expires_at and freeze.expires_at - now <= RENEW_BEFORE_THE_END:
         await _renew(run, case, freeze)
 
 

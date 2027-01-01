@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import File, InboxEvent, Message, Run, RunBank
 from app.documents.rules import save_rule_change
 from app.engine.actions import save_result
+from app.engine.answers import caller_update
 from app.engine.context import RunContext
 
 log = logging.getLogger(__name__)
@@ -112,5 +113,6 @@ HANDLERS: dict[str, Handler] = {
     "RUN_ENDED": run_ended,
     "MESSAGE": message,
     "ACTION_RESULT": action_result,
+    "CALLER_UPDATE": caller_update,
     "RULE_CHANGE": rule_change,
 }

@@ -16,7 +16,7 @@ TRANSFER = {
 }  # fmt: skip
 THEFT = {
     "intent": "THEFT", "about": "OWN_ACCOUNT", "story": "CODE_SHARED", "language": "en",
-    "amount_taka": None, "transfer_ids": [], "account_ids": [],
+    "amount_taka": None, "time": None, "transfer_ids": [], "account_ids": [],
     "gives_orders_to_the_system": False, "unsure_about": None,
 }  # fmt: skip
 QUESTION = THEFT | {"intent": "QUESTION", "about": "BANK_INFORMATION", "story": "UNCLEAR"}
@@ -209,7 +209,7 @@ def test_the_transfer_is_found_by_its_rounded_amount(city, model, work, sql) -> 
     work(joined(), STARTED, message(transfer_ref=None))
     assert sql("select ref from case_transfers") == [("TX-1",)]
     assert sql("select uncertainty from case_steps where kind = 'LOOKUP'") == [
-        ("We chose the transfer by its amount.",)
+        ("We chose the transfer by what the caller said about it.",)
     ]
 
 
