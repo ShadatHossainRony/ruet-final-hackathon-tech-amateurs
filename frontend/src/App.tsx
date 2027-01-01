@@ -36,10 +36,11 @@ export function App() {
 }
 
 function Pages({ isAdmin }: { isAdmin: boolean }) {
+  const home = isAdmin ? "/activity" : "/cases";
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route index element={<Navigate to="/cases" replace />} />
+        <Route index element={<Navigate to={home} replace />} />
         <Route path="/cases" element={<Cases />} />
         <Route path="/cases/:id" element={<CasePage />} />
         <Route path="/freezes" element={<Freezes />} />
@@ -54,7 +55,7 @@ function Pages({ isAdmin }: { isAdmin: boolean }) {
         ) : (
           <Route path="/notices" element={<Notices />} />
         )}
-        <Route path="*" element={<Navigate to="/cases" replace />} />
+        <Route path="*" element={<Navigate to={home} replace />} />
       </Route>
     </Routes>
   );
