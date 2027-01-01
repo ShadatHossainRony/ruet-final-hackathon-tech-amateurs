@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from "react-router";
-import { Loaded } from "./parts";
+import { DownContext, Loaded } from "./parts";
 import { Shell } from "./Shell";
 import { MeContext, useWhoIsSignedIn } from "./session";
 import { Activity } from "./pages/Activity";
@@ -25,13 +25,16 @@ export function App() {
     );
   }
   return (
-    <Loaded query={me}>
-      {(person) =>
-        person && (
-          <MeContext value={person}>{person.access === "OPEN" ? <Pages isAdmin={person.role === "ADMIN"} /> : <Closed />}</MeContext>
-        )
-      }
-    </Loaded>
+    // The frame of the pages tells when something is down, so this one stays quiet.
+    <DownContext value={true}>
+      <Loaded query={me}>
+        {(person) =>
+          person && (
+            <MeContext value={person}>{person.access === "OPEN" ? <Pages isAdmin={person.role === "ADMIN"} /> : <Closed />}</MeContext>
+          )
+        }
+      </Loaded>
+    </DownContext>
   );
 }
 

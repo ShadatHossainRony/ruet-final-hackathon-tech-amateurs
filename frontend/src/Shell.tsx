@@ -70,7 +70,7 @@ export function Shell() {
               const live = list.some((r) => r.status !== "ENDED");
               return (
                 <RunContext value={{ run, runs: list, live }}>
-                  {list.length > 0 && <RunBar run={run} runs={list} live={live} choose={chooseRun} />}
+                  {list.length > 0 && <RunBar run={run} runs={list} live={live && !problem?.isDown} choose={chooseRun} />}
                   <Outlet />
                 </RunContext>
               );
