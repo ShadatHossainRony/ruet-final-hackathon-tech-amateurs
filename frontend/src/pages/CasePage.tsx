@@ -151,15 +151,39 @@ function StepRow({ step, item, openDocument }: { step: Step; item: CaseDetail; o
 function Detail({ detail }: { detail: Record<string, unknown> }) {
   return (
     <dl className="detail">
-      {Object.entries(detail).map(([name, value]) => (
-        <div key={name}>
-          <dt>{say(name).text}</dt>
-          <dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
-        </div>
-      ))}
+      {Object.entries(detail)
+        .filter(([, value]) => !isEmpty(value))
+        .map(([name, value]) => (
+          <div key={name}>
+            <dt>{say(name).text}</dt>
+            <dd>{inWords(value)}</dd>
+          </div>
+        ))}
     </dl>
   );
 }
+
+const isEmpty = (value: unknown) =>
+  value === null ||
+  value === "" ||
+  value === "NONE" ||
+  (Array.isArray(value) && value.length === 0);
+
+/** The engine decides what a detail contains, so this must work for any value. */
+function inWords(value: unknown): string {
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return value.toLocaleString("en-US");
+  if (Array.isArray(value)) return value.map(inWords).join(", ");
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value)
+      .filter(([, part]) => !isEmpty(part))
+      .map(([name, part]) => `${say(name).text}: ${isCode(part) ? say(part).text : inWords(part)}`)
+      .join("\n");
+  return String(value); // may be a customer's own words, so it stays as it is
+}
+
+const isCode = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Z]+(_[A-Z]+)+$|^[A-Z]{4,}$/.test(value);
 
 function Money({ map }: { map: MoneyMap }) {
   const places = new Map(map.places.map((place) => [place.id, place]));

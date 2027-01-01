@@ -127,7 +127,7 @@ button.chip { color: var(--link); }
 .detail { margin-top: 0.4rem; font-size: 0.92rem; }
 .detail div { display: flex; gap: 0.6rem; }
 .detail dt { color: var(--soft); min-width: 5.5rem; }
-.detail dd { overflow-wrap: anywhere; }
+.detail dd { overflow-wrap: anywhere; white-space: pre-line; }
 .rows { display: grid; }
 .rows li { padding: 0.6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .rows li:first-child { border-top: 0; padding-top: 0; }
