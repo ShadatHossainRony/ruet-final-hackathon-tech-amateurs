@@ -1,0 +1,63 @@
+# Local work. Start everything with: docker compose up --build
+#
+# 1. Open http://localhost:12027 and register http://api:8000/events
+# 2. Put the key into .env as CITY_KEY, and run the command again
+
+x-backend: &backend
+  build: backend
+  environment: &backend-environment
+    APP_ENV: development
+    DATABASE_URL: postgresql://postgres:local@db:5432/golden_hour
+    CITY_URL: http://city:12027
+    CITY_KEY: ${CITY_KEY:-}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+
+services:
+  # The Test Runner of the organizers
+  city:
+    image: naim145/byte-city-test-runner
+    ports:
+      - 127.0.0.1:12027:12027
+    extra_hosts: # for a backend that runs outside Docker
+      - host.docker.internal:host-gateway
+
+  db:
+    image: postgres:17-alpine
+    # PostgreSQL would otherwise repeat a customer's data in its error messages.
+    command: postgres -c log_error_verbosity=terse -c log_min_error_statement=panic
+    environment:
+      POSTGRES_PASSWORD: local
+      POSTGRES_DB: golden_hour
+    ports:
+      - 127.0.0.1:5432:5432
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U postgres -d golden_hour
+      interval: 2s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    ports:
+      - 127.0.0.1:8000:8000
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *backend
+    command: python -m app.worker
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  db:
