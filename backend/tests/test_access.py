@@ -130,13 +130,15 @@ def test_guessing_passwords_is_slowed_down(client: TestClient, monkeypatch) -> N
 def test_bad_sign_ups(client: TestClient) -> None:
     good = {"name": "A", "email": "a@example.com", "password": PASSWORD, "bank_id": "NEON"}
 
-    def answer(**change: str) -> tuple[int, str, str | None]:
+    def answer(**change: str) -> tuple[int, str | None, str | None]:
         response = client.post("/api/auth/signup", json={**good, **change})
         assert change.get("password", PASSWORD) not in response.text
-        return response.status_code, response.json()["error"], response.json().get("field")
+        return response.status_code, response.json().get("error"), response.json().get("field")
 
     assert answer(password="short") == (422, "INVALID", "password")
     assert answer(email="nonsense") == (422, "INVALID", "email")
+    assert answer(email="two words@bank.com") == (422, "INVALID", "email")
+    assert answer(email="made.up@bank.test") == (201, None, None)
     assert answer(name="  ") == (422, "INVALID", "name")
     assert answer(name="a\x00b") == (422, "INVALID", "name")
     assert answer(bank_id="XYZ") == (422, "INVALID", None)

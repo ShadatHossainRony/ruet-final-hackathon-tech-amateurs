@@ -1,10 +1,12 @@
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, EmailStr, StringConstraints
+from pydantic import AfterValidator, BaseModel, StringConstraints
+from pydantic_core import PydanticCustomError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -28,9 +30,23 @@ Name = Annotated[
 ]
 
 
+def _looks_like_an_email(text: str) -> str:
+    """We never send an email, so a made-up address is fine."""
+    if not re.fullmatch(r"[^@\s\x00]+@[^@\s\x00]+\.[^@\s\x00.]+", text):
+        raise PydanticCustomError("email", "Please enter an email address, like name@bank.com.")
+    return text
+
+
+Email = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=254),
+    AfterValidator(_looks_like_an_email),
+]
+
+
 class SignUp(BaseModel):
     name: Name
-    email: EmailStr
+    email: Email
     password: Annotated[str, StringConstraints(min_length=10, max_length=128)]
     bank_id: str
 
