@@ -19,7 +19,6 @@ from app.db.session import new_session
 from app.documents.rules import CITY_TIME
 from app.engine.answers import save_answer
 from app.engine.context import RunContext
-from app.engine.rulebook import rulebook
 from app.engine.words import taka
 from app.records.codes import hide_code
 from app.records.steps import StepKind, add_step
@@ -44,6 +43,7 @@ async def start(
     uncertainty: str | None = None,
     document_ids: list[str] = (),
     evidence_ids: list[str] = (),
+    detail: dict[str, Any] | None = None,
 ) -> None:
     """Saves an action with its step, and sends it."""
     id_ = uuid.uuid4()
@@ -67,6 +67,8 @@ async def start(
             status="WAITING",
             reason=reason,
             uncertainty=uncertainty,
+            bank_id=bank_id if detail else None,
+            detail=detail,
             document_ids=document_ids,
             evidence_ids=evidence_ids,
             action_id=id_,
@@ -243,7 +245,7 @@ async def _freeze_requested(
             db, action, at, f"{action.bank_id} refused to freeze {account_id}", result["reason"]
         )
         return
-    kind, minutes = result["kind"], await _minutes_of(db, run, action, at)
+    kind, minutes = result["kind"], await _minutes_of(db, action)
     ends = at + timedelta(minutes=minutes) if kind == "TEMPORARY" and minutes else None
     try:
         status = (await run.city.freeze(result["freeze_id"])).status
@@ -270,12 +272,12 @@ async def _freeze_requested(
     await _add_result(db, action, at, title)
 
 
-async def _minutes_of(
-    db: AsyncSession, run: RunContext, action: Action, at: datetime
-) -> int | None:
-    rules = await rulebook(db, run.run_id, action.bank_id, at)
-    rule = rules.rule(action.request["basis"]) if rules else None
-    return rule.lasts_minutes if rule else None
+async def _minutes_of(db: AsyncSession, action: Action) -> int | None:
+    """How long the bank's document says the freeze lasts. We noted it when we asked."""
+    detail = await db.scalar(
+        select(CaseStep.detail).where(CaseStep.action_id == action.id, CaseStep.kind == "ACTION")
+    )
+    return (detail or {}).get("lasts_minutes")
 
 
 async def _freeze_confirmed(
@@ -335,7 +337,7 @@ async def _approval_decided(
             evidence_id=result["evidence_id"],
             kind="APPROVAL",
             bank_id=action.bank_id,
-            info=f"{result['account_id']} {result['amount']}",
+            info=result["account_id"],
             city_at=at,
         )
         .on_conflict_do_nothing()

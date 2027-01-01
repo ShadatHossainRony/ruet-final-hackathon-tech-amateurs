@@ -248,7 +248,7 @@ def test_every_case_is_closed_before_the_end(city, model, work, near_the_end, sq
     work(joined(), STARTED, message())
     near_the_end()
     work()
-    assert [(c["outcome"], c["evidence"]) for c in city.closed] == [("LOST", ["TX-1"])]
+    assert [(c["outcome"], c["evidence"]) for c in city.closed] == [("LOST", ["TX-1", "NB-2000"])]
     assert "20,400" in city.closed[0]["message_to_caller"]
     assert sql("select status, outcome from cases") == [("CLOSED", "LOST")]
     assert sql("select count(*) from case_steps where kind = 'CLOSE'") == [(1,)]

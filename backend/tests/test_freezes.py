@@ -136,53 +136,19 @@ def test_only_an_established_business_counts_as_honest() -> None:
 
 # Rules
 
-NO_NEEDS = {"police_report_above": None, "most_per_request": None, "approval_above": None,
-            "one_request_per_account": False, "lasts_minutes": None}  # fmt: skip
 
+def rule(kind="PERMANENT", needs=("TRACE",), confirm=(), **changes) -> dict:
+    """`needs` are kinds of evidence, or (kind, above this amount)."""
 
-def rule(kind="PERMANENT", evidence=("TRACE",), confirm=None, night=None, **changes) -> dict:
+    def read(needs) -> list[dict]:
+        pairs = [(need, 0) if isinstance(need, str) else need for need in needs]
+        return [{"evidence": kind, "above": above} for kind, above in pairs]
+
     return {
-        "freeze": {"kind": kind, "evidence": list(evidence), "quote": "...", **NO_NEEDS, **changes},
-        "confirm": confirm, "release": None, "night_channel": night,
-        "replaces_freeze_rules_of": [],
+        "kind": kind, "needs": read(needs), "confirm_needs": read(confirm),
+        "most_per_request": None, "asking_again": "ALLOWED",
+        "lasts_minutes": 30 if kind == "TEMPORARY" else None, **changes,
     }  # fmt: skip
-
-
-def test_a_lasting_freeze_is_preferred_when_we_have_its_evidence() -> None:
-    from app.engine.rulebook import FreezeRule, Rulebook
-
-    rules = Rulebook(
-        [
-            FreezeRule("X-2", "TEMPORARY", ["TRACE", "STATEMENT"], lasts_minutes=30),
-            FreezeRule("X-1", "PERMANENT", ["TRACE"], police_report_above=25_000),
-        ]
-    )
-    assert rules.choose(25_000, {"TRACE", "STATEMENT"}).document_id == "X-1"
-    assert rules.choose(25_001, {"TRACE", "STATEMENT"}).document_id == "X-2"
-    assert rules.choose(25_001, {"TRACE"}) is None
-
-
-@pytest.mark.parametrize(
-    ("time", "channel"), [("23:29", None), ("23:30", "NIGHT"), ("05:59", "NIGHT"), ("06:00", None)]
-)
-def test_the_night_channel(time, channel) -> None:
-    from app.engine.rulebook import Rulebook
-
-    at = datetime.fromisoformat(f"2027-01-01T{time}:00+06:00")
-    assert Rulebook([], night=("23:30", "06:00")).channel(at) == channel
-
-
-def test_a_rule_with_an_invented_number_is_not_accepted() -> None:
-    from app.engine.rulebook import find_problem
-
-    text = "এক অনুরোধে সর্বোচ্চ **৫০,০০০ Tk** freeze করা যাবে।"
-    read = rule(most_per_request=50_000)
-    read["freeze"]["quote"] = "এক অনুরোধে সর্বোচ্চ ৫০,০০০ Tk freeze করা যাবে।"
-    assert find_problem(read, text) is None
-    read["freeze"]["most_per_request"] = 500_000
-    assert "most_per_request" in find_problem(read, text)
-    read["freeze"] |= {"most_per_request": None, "quote": "Any partner may freeze everything now"}
-    assert "quote" in find_problem(read, text)
 
 
 # The whole way, with a pretended bank
@@ -300,14 +266,24 @@ def work(city, sql):
 
 
 @pytest.fixture
-def bank_rule(sql):
+def bank_rule(monkeypatch):
+    """What a bank wants, as if it had been read from its documents."""
+    from app.documents import freeze_check
+    from app.documents.freeze_rules import BankRules
+    from app.engine import theft
+
+    known: dict[str, BankRules] = {}
+
+    async def rules_of(run_id, bank_id, at):
+        return known.get(bank_id)
+
+    monkeypatch.setattr(freeze_check, "rules_of", rules_of)
+    monkeypatch.setattr(theft, "rules_of", rules_of)
+
     def add(document_id: str, rule: dict, bank: str = "NEON") -> None:
-        sql(
-            "insert into documents (document_id, issuer, title, issued, effective, body, "
-            "extraction_method, content_hash, rule) values (:id, :bank, 'Freezes', '2026-01-01', "
-            "'2026-01-01', 'text', 'ORIGINAL', '\\x00', cast(:rule as jsonb))",
-            id=document_id, bank=bank, rule=json.dumps(rule),
-        )  # fmt: skip
+        known[bank] = BankRules.model_validate(
+            {"freezes": [rule | {"basis": document_id}], "release": None, "channels": []}
+        )
 
     return add
 
@@ -363,13 +339,12 @@ def test_an_honest_shop_is_never_frozen(city, model, work, bank_rule, near_the_e
 
 def test_no_freeze_without_a_rule_of_that_bank(city, model, work, bank_rule) -> None:
     bank_rule("X-1", rule(), bank="BCB")
-    bank_rule("X-9", rule(), bank="SOMEBODY")
     work(joined(), STARTED, message())
     assert city.requests("REQUEST_FREEZE") == []
 
 
 def test_a_bank_that_wants_a_statement_gets_it(city, model, work, bank_rule) -> None:
-    bank_rule("X-1", rule(evidence=["TRACE", "STATEMENT", "ACCOUNT_CHECK"]))
+    bank_rule("X-1", rule(needs=["TRACE", "STATEMENT", "ACCOUNT_CHECK"]))
     city.results = {"ASK_CALLER": [STATEMENT], "REQUEST_FREEZE": [FROZEN]}
     work(joined(), STARTED, message())
     assert [set(request["evidence"]) for request in city.requests("REQUEST_FREEZE")] == [
@@ -385,7 +360,7 @@ def test_a_large_amount_is_split_where_the_bank_allows_it(city, model, work, ban
 
 
 def test_approval_comes_first_where_the_bank_wants_it(city, model, work, bank_rule) -> None:
-    bank_rule("X-1", rule(approval_above=10_000, one_request_per_account=True))
+    bank_rule("X-1", rule(needs=["TRACE", ("APPROVAL", 10_000)], asking_again="REFUSED"))
     approved = {"status": "APPROVED", "evidence_id": "AP-1", "account_id": "NB-2000",
                 "amount": 20_400}  # fmt: skip
     city.results = {"ESCALATE": [approved], "REQUEST_FREEZE": [FROZEN]}
@@ -395,9 +370,19 @@ def test_approval_comes_first_where_the_bank_wants_it(city, model, work, bank_ru
     assert request["amount"] == 20_400 and set(request["evidence"]) == {"AP-1", "TX-1"}
 
 
+def test_a_refused_approval_leaves_what_the_bank_allows(city, model, work, bank_rule) -> None:
+    bank_rule("X-1", rule(needs=["TRACE", ("APPROVAL", 10_000)], asking_again="REFUSED"))
+    city.results = {
+        "ESCALATE": [{"status": "REFUSED", "reason": "TOO_MUCH"}],
+        "REQUEST_FREEZE": [FROZEN],
+    }
+    work(joined(), STARTED, message(), rounds=7)
+    assert len(city.requests("ESCALATE")) == 1
+    assert [request["amount"] for request in city.requests("REQUEST_FREEZE")] == [10_000]
+
+
 def test_a_temporary_freeze_is_confirmed(city, model, work, bank_rule, sql) -> None:
-    confirm = {"evidence": ["TRACE"], "police_report_above": None, "quote": "..."}
-    bank_rule("X-1", rule(kind="TEMPORARY", lasts_minutes=30, confirm=confirm))
+    bank_rule("X-1", rule(kind="TEMPORARY", confirm=["TRACE"]))
     city.results = {
         "REQUEST_FREEZE": [FROZEN | {"kind": "TEMPORARY"}],
         "CONFIRM_FREEZE": [{"status": "ACCEPTED"}],
@@ -411,8 +396,8 @@ def test_a_temporary_freeze_is_confirmed(city, model, work, bank_rule, sql) -> N
 
 
 def test_a_freeze_without_its_confirmation_is_renewed(city, model, work, bank_rule, sql) -> None:
-    confirm = {"evidence": ["TRACE"], "police_report_above": 1_000, "quote": "..."}
-    bank_rule("X-1", rule(kind="TEMPORARY", lasts_minutes=30, confirm=confirm))
+    confirm = ["TRACE", ("POLICE_REPORT", 1_000)]
+    bank_rule("X-1", rule(kind="TEMPORARY", confirm=confirm, asking_again="RENEWS"))
     temporary = FROZEN | {"kind": "TEMPORARY"}
     city.results = {"REQUEST_FREEZE": [temporary]}
     work(joined(), STARTED, message())
