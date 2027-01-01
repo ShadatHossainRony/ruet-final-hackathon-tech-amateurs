@@ -18,7 +18,7 @@ SCHEMA = {
     "properties": {"intent": {"enum": ["THEFT", "QUESTION"]}},
 }
 GOOD = '{"intent": "THEFT"}'
-MAIN, STRONG, BACKUP = "openai/gpt-5.6-luna", "openai/gpt-6.3-astra", "claude-haiku-5-5"
+HAIKU = "claude-haiku-5-5"
 
 
 def answer(content: str) -> httpx.Response:
@@ -47,7 +47,6 @@ def ask(client, sql, monkeypatch: pytest.MonkeyPatch):
     from app.llm import client as llm
 
     def run(*answers: httpx.Response | Callable, **change):
-        llm._resting_until.clear()
         sent = []
 
         async def provider(request: httpx.Request) -> httpx.Response:
@@ -61,7 +60,7 @@ def ask(client, sql, monkeypatch: pytest.MonkeyPatch):
             max_retries=0,
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
         )
-        monkeypatch.setattr(llm, "_provider", lambda model: fake)
+        monkeypatch.setattr(llm, "_provider", lambda: fake)
         request = llm.LLMRequest(
             **{"purpose": "test", "system": "Classify.", "user": "help", "schema": SCHEMA} | change
         )
@@ -76,9 +75,9 @@ def ask(client, sql, monkeypatch: pytest.MonkeyPatch):
 def test_good_answer_and_its_cost(ask) -> None:
     result, sent, saved = ask(answer(GOOD))
     assert (result.status, result.data) == ("OK", {"intent": "THEFT"})
-    # 1000 tokens at 0.50 and 100 tokens at 3 dollars per million
-    assert result.cost_usd == Decimal("0.0008")
-    assert saved == [("OK", Decimal("0.0008"), None)]
+    # 1000 tokens at 0.12 and 100 tokens at 0.55 dollars per million
+    assert result.cost_usd == Decimal("0.000175")
+    assert saved == [("OK", Decimal("0.000175"), None)]
     assert len(sent) == 1
 
 
@@ -103,7 +102,7 @@ def test_wrong_form_is_asked_again_once(ask, bad: str) -> None:
     assert result.status == "OK"
     assert len(sent[1]["messages"]) == 4
     assert [row[0] for row in saved] == ["INVALID", "OK"]
-    assert result.cost_usd == Decimal("0.0016")
+    assert result.cost_usd == Decimal("0.00035")
 
 
 def test_wrong_form_twice_is_invalid(ask) -> None:
@@ -133,7 +132,7 @@ def test_second_attempt_can_save_a_slow_first_one(ask) -> None:
 
 def test_wrong_keys_are_an_error_without_the_text_in_the_log(ask, caplog) -> None:
     result, sent, _ = ask(httpx.Response(401, json={"error": {"message": "secret text"}}))
-    assert (result.status, [call["model"] for call in sent]) == ("ERROR", [MAIN, BACKUP])
+    assert (result.status, [call["model"] for call in sent]) == ("ERROR", [HAIKU])
     assert "HTTP 401" in caplog.text
     assert "secret text" not in caplog.text
 
@@ -175,7 +174,7 @@ def test_only_some_calls_at_once(client, monkeypatch: pytest.MonkeyPatch) -> Non
         base_url="http://provider.test/v1",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider)),
     )
-    monkeypatch.setattr(llm, "_provider", lambda model: fake)
+    monkeypatch.setattr(llm, "_provider", lambda: fake)
     request = llm.LLMRequest(purpose="test", system="s", user="u", schema=SCHEMA)
 
     async def many() -> list[llm.LLMResult]:
@@ -196,66 +195,19 @@ def test_a_call_without_a_free_slot_ends_in_time(client, monkeypatch: pytest.Mon
     assert client.portal.call(llm.complete, request).status == "TIMEOUT"
 
 
-@pytest.mark.parametrize("problem", [502, 503, 401, 403])
-def test_backup_answers_when_the_model_is_down(ask, sql, problem: int) -> None:
+@pytest.mark.parametrize("problem", [502, 503])
+def test_a_short_problem_of_the_provider_is_repeated(ask, sql, problem: int) -> None:
     result, sent, saved = ask(httpx.Response(problem), answer(GOOD))
-    assert (result.status, result.model) == ("OK", BACKUP)
-    assert [call["model"] for call in sent] == [MAIN, BACKUP]
-    # The cost of the backup, and the failed attempt stays visible for the admin.
-    assert result.cost_usd == Decimal("0.000175")
+    assert (result.status, result.model) == ("OK", HAIKU)
+    assert [call["model"] for call in sent] == [HAIKU, HAIKU]
+    # The failed attempt stays visible for the admin.
     assert [row[0] for row in saved] == ["ERROR", "OK"]
-    assert sql("select model from llm_calls order by id") == [(MAIN,), (BACKUP,)]
+    assert sql("select distinct model from llm_calls") == [(HAIKU,)]
 
 
-def test_a_broken_model_rests_and_comes_back(ask, client, monkeypatch) -> None:
-    from app.llm import client as llm
-
-    ask(httpx.Response(503), answer(GOOD))
-    request = llm.LLMRequest(purpose="test", system="s", user="u", schema=SCHEMA)
-    assert llm._models_for(request) == [BACKUP]
-    llm._resting_until[MAIN] -= llm.REST_OF_A_BROKEN_MODEL
-    assert llm._models_for(request) == [MAIN, BACKUP]
-
-
-def test_when_everything_is_broken_we_still_try(ask) -> None:
-    from app.llm import client as llm
-
-    assert ask(httpx.Response(503))[0].status == "ERROR"
-    request = llm.LLMRequest(purpose="test", system="s", user="u", schema=SCHEMA)
-    assert llm._models_for(request) == [MAIN, BACKUP]
-
-
-def test_the_backup_answers_after_a_rate_limit_but_the_model_needs_no_rest(ask) -> None:
-    from app.llm import client as llm
-
-    limited = httpx.Response(429, headers={"retry-after": "1"})
-    started = time.monotonic()
-    result, sent, _ = ask(limited, answer(GOOD))
-    assert (result.status, [call["model"] for call in sent]) == ("OK", [MAIN, BACKUP])
-    assert time.monotonic() - started >= 1  # both models share the limit of our account
-    request = llm.LLMRequest(purpose="test", system="s", user="u", schema=SCHEMA)
-    assert llm._models_for(request) == [MAIN, BACKUP]
-
-
-def test_strong_model_only_on_request(ask) -> None:
-    result, sent, _ = ask(answer(GOOD), strong=True)
-    assert (result.model, sent[0]["reasoning_effort"]) == (STRONG, "low")
-    assert sent[0]["max_tokens"] > 800  # room for thinking
-    assert result.cost_usd == Decimal("0.006")
-
-
-def test_each_model_uses_its_own_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pydantic import SecretStr
-
-    from app.config import get_settings
-    from app.llm import client as llm
-
-    monkeypatch.setattr(get_settings(), "openai_api_key", SecretStr("main-key"))
-    monkeypatch.setattr(get_settings(), "openai_backup_api_key", SecretStr("backup-key"))
-    llm._provider.cache_clear()
-    keys = [llm._provider(model).api_key for model in (MAIN, STRONG, BACKUP)]
-    llm._provider.cache_clear()
-    assert keys == ["main-key", "main-key", "backup-key"]
+def test_a_long_problem_of_the_provider_is_an_error(ask) -> None:
+    result, sent, _ = ask(httpx.Response(503))
+    assert (result.status, len(sent)) == ("ERROR", 2)
 
 
 def test_a_model_without_a_price_stops_the_start() -> None:
@@ -267,7 +219,7 @@ def test_a_model_without_a_price_stops_the_start() -> None:
         Settings(llm_model="unknown/model")
 
 
-def test_cached_tokens_are_cheaper() -> None:
+def test_cached_tokens_have_their_own_price() -> None:
     from app.llm.models import cost_usd
 
-    assert cost_usd(MAIN, 1_000_000, 400_000, 0) == Decimal("0.38")
+    assert cost_usd(HAIKU, 1_000_000, 400_000, 0) == Decimal("0.192")

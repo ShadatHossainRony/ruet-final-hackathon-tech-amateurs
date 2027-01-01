@@ -190,3 +190,14 @@ def test_sample_data_can_be_loaded_again_after_a_correction(client, officer, sql
 
     client.portal.call(again)
     assert sql("select count(*) from corrections")[0][0] == 0
+
+
+def test_the_right_answer_is_the_opposite_of_the_decision(client, officer, sql) -> None:
+    neon = officer("NEON")
+    step = decision_in(sql, "K-1")
+    sql("update case_steps set features = features || '{\"decision\": \"RELEASE\"}'"
+        f" where id = {step}")  # fmt: skip
+    assert correct(neon, step).status_code == 422
+    assert correct(neon, step, right_answer="RELEASE").status_code == 422
+    made = correct(neon, step, right_answer="REFUSE_RELEASE")
+    assert (made.status_code, made.json()["right_answer"]) == (201, "REFUSE_RELEASE")

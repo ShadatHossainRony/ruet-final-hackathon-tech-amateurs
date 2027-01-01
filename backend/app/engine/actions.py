@@ -28,6 +28,10 @@ log = logging.getLogger(__name__)
 OPEN = ("PLANNED", "UNKNOWN", "STARTED")
 # A result that is this late got lost on the way, so we ask for it.
 RESULT_IS_LATE = timedelta(minutes=2)
+# An old amount or document would be wrong by now, so these are never sent late.
+PLANNED_AGAIN = ("REQUEST_FREEZE", "CONFIRM_FREEZE")
+NOT_SENT, SEND_AGAIN = "NOT_SENT", "SEND_AGAIN"
+SHORTEST_FREEZE = timedelta(minutes=20)  # when the document doesn't say how long it lasts
 
 
 async def start(
@@ -87,6 +91,11 @@ async def ask(run: RunContext, case: Case, info: str, title: str) -> bool:
 
 async def _send(run: RunContext, case: Case, action: Action) -> None:
     values: dict[str, Any] = {"attempts": action.attempts + 1}
+    # Saved first: if we stop during the request, nobody knows whether it arrived.
+    async with new_session.begin() as db:
+        await db.execute(
+            update(Action).where(Action.id == action.id).values(status="UNKNOWN", **values)
+        )
     try:
         started = await run.city.act(case.city_case_id, action.request, action.idempotency_key)
         values |= {
@@ -96,9 +105,10 @@ async def _send(run: RunContext, case: Case, action: Action) -> None:
             "reason": None,
         }
     except DidNotHappen as error:
-        values |= {"reason": error.code}
+        values |= {"status": "PLANNED", "reason": error.code}
     except MaybeHappened as error:
         values |= {"status": "UNKNOWN", "reason": error.code}
+        run.wake(case.id)  # finding out is urgent
     except CityError as error:
         values |= {"status": "FAILED", "reason": error.code}
     async with new_session.begin() as db:
@@ -108,20 +118,52 @@ async def _send(run: RunContext, case: Case, action: Action) -> None:
             .where(Action.id == action.id, Action.status.in_(("PLANNED", "UNKNOWN")))
             .values(**values)
         )
-        if values.get("status") == "FAILED":
+        if values["status"] == "FAILED":
             await _finish_step(db, action.id, "FAILED")
             log.warning("%s: %s was refused: %s", run.name, action.type, values["reason"])
+        elif values["reason"] and values["reason"] != action.reason:
+            await _note_problem(db, run, action, values["status"])
+
+
+async def _note_problem(db: AsyncSession, run: RunContext, action: Action, status: str) -> None:
+    who = action.bank_id or "The city"
+    title = f"{who} can't be reached. We try again"
+    if status == "UNKNOWN":
+        title = f"{who} didn't answer. Our request may or may not have arrived"
+    await add_step(
+        db,
+        action.case_id,
+        "RESULT",
+        title,
+        city_at=run.clock.now(),
+        status="FAILED",
+        action_id=action.id,
+    )
 
 
 async def continue_open_actions(run: RunContext, case: Case) -> None:
     """Sends what was not sent, and finds out about what has no answer."""
     for action in await actions_of(case.id, statuses=OPEN):
-        if action.status == "PLANNED":
+        is_old = action.type in PLANNED_AGAIN and action.reason != SEND_AGAIN
+        if action.status == "PLANNED" and is_old:
+            await _drop(action)
+        elif action.status == "PLANNED":
             await _send(run, case, action)
         elif action.status == "UNKNOWN":
             await _find_out(run, case, action)
         elif action.ready_at and run.clock.now() > action.ready_at + RESULT_IS_LATE:
             await _fetch_result(run, action)
+
+
+async def _drop(action: Action) -> None:
+    """It certainly never arrived. The money has moved since, so we plan it again."""
+    async with new_session.begin() as db:
+        await db.execute(
+            update(Action)
+            .where(Action.id == action.id, Action.status == "PLANNED")
+            .values(status="FAILED", reason=NOT_SENT)
+        )
+        await _finish_step(db, action.id, "FAILED")
 
 
 async def _find_out(run: RunContext, case: Case, action: Action) -> None:
@@ -153,7 +195,7 @@ async def _fetch_result(run: RunContext, action: Action) -> None:
 async def save_result(
     db: AsyncSession, run: RunContext, city_action_id: str, result: dict[str, Any], at: datetime
 ) -> None:
-    action = await _find_action(db, run, city_action_id)
+    action = await _find_action(db, run, city_action_id, result)
     if action is None:
         log.warning("%s: a result for the unknown action %s", run.name, city_action_id)
         return
@@ -161,7 +203,8 @@ async def save_result(
         return
     failed = result.get("status") in ("REJECTED", "REFUSED")
     action.city_action_id = city_action_id
-    action.result = result
+    is_code = action.request.get("info") == "ONE_TIME_CODE" and "text" in result
+    action.result = result | {"text": "[code]"} if is_code else result
     action.status = "FAILED" if failed else "DONE"
     action.reason = result.get("reason")
     await _finish_step(db, action.id, action.status)
@@ -171,7 +214,9 @@ async def save_result(
     run.wake(action.case_id)
 
 
-async def _find_action(db: AsyncSession, run: RunContext, city_action_id: str) -> Action | None:
+async def _find_action(
+    db: AsyncSession, run: RunContext, city_action_id: str, result: dict[str, Any]
+) -> Action | None:
     of_this_run = (
         select(Action).join(Case, Case.id == Action.case_id).where(Case.run_id == run.run_id)
     )
@@ -182,17 +227,27 @@ async def _find_action(db: AsyncSession, run: RunContext, city_action_id: str) -
         return action
     # We never got the id of this one, because the bank's answer was lost.
     known = await run.city.action(city_action_id)
-    return await db.scalar(
-        of_this_run.where(
-            Case.city_case_id == known.case_id,
-            Action.type == known.type,
-            Action.city_action_id.is_(None),
-            Action.status.in_(OPEN),
+    without_id = list(
+        await db.scalars(
+            of_this_run.where(
+                Case.city_case_id == known.case_id,
+                Action.type == known.type,
+                Action.city_action_id.is_(None),
+                Action.status.in_(("UNKNOWN", "STARTED")),
+            )
+            .order_by(Action.created_at)
+            .with_for_update(of=Action)
         )
-        .order_by(Action.created_at)
-        .limit(1)
-        .with_for_update(of=Action)
     )
+    if len(without_id) > 1 and "freeze_id" in result:
+        freeze = await run.city.freeze(result["freeze_id"])
+        wanted = (freeze.account_id, freeze.amount)
+        without_id = [
+            action
+            for action in without_id
+            if (action.request.get("account_id"), action.request.get("amount")) == wanted
+        ]
+    return next(iter(without_id), None)
 
 
 async def check_starting_freezes(run: RunContext, case_id: uuid.UUID) -> None:
@@ -256,6 +311,8 @@ async def _freeze_requested(
         return
     kind, minutes = result["kind"], await _minutes_of(db, action)
     ends = at + timedelta(minutes=minutes) if kind == "TEMPORARY" and minutes else None
+    if kind == "TEMPORARY" and ends is None:
+        ends = at + SHORTEST_FREEZE  # the document promised a lasting one. We believe the bank
     try:
         status = (await run.city.freeze(result["freeze_id"])).status
     except CityError:
@@ -377,7 +434,9 @@ async def _requests_listed(
         match = _same_request(request, theirs)
         if match is None:
             # The bank never got it. The same key is safe if it arrives after all.
-            request.status = "PLANNED"
+            request.status, request.reason = "PLANNED", SEND_AGAIN
+            title = f"{request.bank_id} never got our request. We send it again"
+            await _add_result(db, request, at, title)
             continue
         theirs.remove(match)
         if match["status"] == "PENDING":

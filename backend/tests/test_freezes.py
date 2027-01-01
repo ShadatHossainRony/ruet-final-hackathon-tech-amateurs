@@ -457,3 +457,17 @@ def test_two_victims_of_one_account_are_linked(city, model, work, bank_rule, sql
     work(joined(), STARTED, message(6), message(7, transfer_ref="TX-5", customer=other))
     assert sql("select account_id from case_links") == [("NB-2000",)]
     assert sorted(r["amount"] for r in city.requests("REQUEST_FREEZE")) == [3_000, 20_400]
+
+
+def test_money_frozen_by_mistake_is_not_frozen_for_good(city, model, work, bank_rule, sql) -> None:
+    """The statement turns a theft into a purchase, so the temporary freeze just ends."""
+    bank_rule("X-1", rule(kind="TEMPORARY", lasts_minutes=30, confirm_needs=[]))
+    city.results = {"REQUEST_FREEZE": [FROZEN | {"kind": "TEMPORARY"}]}
+    work(joined(), STARTED, message())
+    before = len(city.requests("CONFIRM_FREEZE"))
+    sql("update case_steps set detail = jsonb_set(detail, '{understood,story}', '\"GOODS_DISPUTE\"')"
+        " where kind in ('MESSAGE', 'ANSWER') and detail->'understood' <> 'null'")  # fmt: skip
+    work()
+    last = "select detail->>'decision' from case_steps where kind = 'DECISION' order by id desc"
+    assert sql(last)[0] != ("FREEZE",)
+    assert len(city.requests("CONFIRM_FREEZE")) == before

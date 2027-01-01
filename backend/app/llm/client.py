@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.config import get_settings
 from app.db.models import LLMCall
 from app.db.session import new_session
-from app.llm.models import MODELS, cost_usd
+from app.llm.models import cost_usd
 from app.phones import replace_phones
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ CALLS_AT_ONCE = 3
 FIRST_ATTEMPT_SHARE = 0.6
 SHORTEST_USEFUL_ATTEMPT = 1.0
 LONGEST_WAIT = 4.0
-REST_OF_A_BROKEN_MODEL = 60.0
+WAIT_AFTER_AN_ERROR = 1.0
 
 Status = Literal["OK", "INVALID", "TIMEOUT", "ERROR"]
 Messages = list[dict[str, str]]
@@ -47,7 +47,6 @@ class LLMRequest:
     schema: dict[str, Any]
     timeout_s: float = 30
     max_tokens: int = 800
-    strong: bool = False  # a better model for about seven times the price, for unsure cases
     run_id: uuid.UUID | None = None
     case_id: uuid.UUID | None = None
     message_id: uuid.UUID | None = None
@@ -59,7 +58,7 @@ class LLMResult:
     data: dict[str, Any] | None
     cost_usd: Decimal
     latency_ms: int  # everything, also waiting and a second attempt
-    model: str  # the one that gave this answer, which may be the backup
+    model: str
 
 
 @dataclass(frozen=True)
@@ -70,8 +69,7 @@ class _Attempt:
     data: dict[str, Any] | None = None
     answer: str = ""
     problem: str = ""
-    worth_repeating: bool = True  # with the same model
-    model_is_broken: bool = False
+    worth_repeating: bool = True
     wait_s: float = 0
     input_tokens: int | None = None
     cached_tokens: int = 0
@@ -86,17 +84,14 @@ class _Attempt:
 
 
 _slots = asyncio.Semaphore(CALLS_AT_ONCE)
-_resting_until: dict[str, float] = {}
 
 
 @lru_cache
-def _provider(model: str) -> openai.AsyncOpenAI:
+def _provider() -> openai.AsyncOpenAI:
     settings = get_settings()
-    is_backup = model == settings.llm_backup_model
-    key = settings.openai_backup_api_key if is_backup else settings.openai_api_key
     return openai.AsyncOpenAI(
-        api_key=key.get_secret_value() or "missing",
-        base_url=settings.openai_base_url,
+        api_key=settings.llm_api_key.get_secret_value() or "missing",
+        base_url=settings.llm_base_url,
         max_retries=0,  # we repeat ourselves, within the time limit
     )
 
@@ -112,7 +107,7 @@ async def complete(request: LLMRequest) -> LLMResult:
         async with asyncio.timeout(request.timeout_s):
             await _slots.acquire()
     except TimeoutError:
-        model = _models_for(request)[0]
+        model = get_settings().llm_model
         attempts = [_Attempt(model, "TIMEOUT", 0, problem="no free slot in time")]
         await _save(request, attempts[0])
     else:
@@ -131,17 +126,8 @@ async def complete(request: LLMRequest) -> LLMResult:
     )
 
 
-def _models_for(request: LLMRequest) -> list[str]:
-    """The model for this request, then the backup. A broken model rests for a minute."""
-    settings = get_settings()
-    first = settings.llm_strong_model if request.strong else settings.llm_model
-    models = list(dict.fromkeys((first, settings.llm_backup_model)))
-    awake = [model for model in models if _resting_until.get(model, 0) <= time.monotonic()]
-    return awake or models
-
-
 async def _ask(request: LLMRequest, deadline: float) -> list[_Attempt]:
-    model, *backup = _models_for(request)
+    model = get_settings().llm_model
     messages = _messages(request)
     attempts: list[_Attempt] = []
 
@@ -152,15 +138,9 @@ async def _ask(request: LLMRequest, deadline: float) -> list[_Attempt]:
         attempt = await _try_once(request, model, messages, time_left)
         attempts.append(attempt)
         await _save(request, attempt)
-        if attempt.status == "OK":
+        if attempt.status == "OK" or not attempt.worth_repeating:
             break
-        if attempt.model_is_broken:
-            _resting_until[model] = time.monotonic() + REST_OF_A_BROKEN_MODEL
-        if backup and attempt.status in ("ERROR", "TIMEOUT"):
-            model = backup.pop()
-        elif not attempt.worth_repeating:
-            break
-        elif attempt.status == "INVALID":
+        if attempt.status == "INVALID":
             messages = _messages(request) + _ask_for_correction(attempt)
         await asyncio.sleep(min(attempt.wait_s, max(0, deadline - time.monotonic())))
     return attempts
@@ -195,17 +175,14 @@ async def _try_once(
     request: LLMRequest, model: str, messages: Messages, time_limit: float
 ) -> _Attempt:
     started = time.monotonic()
-    about = MODELS[model]
-    options = {"reasoning_effort": about.effort} if about.effort else {}
     try:
         async with asyncio.timeout(time_limit):
-            response = await _provider(model).chat.completions.create(
+            response = await _provider().chat.completions.create(
                 model=model,
                 messages=messages,
-                max_tokens=request.max_tokens + about.thinking_tokens,
+                max_tokens=request.max_tokens,
                 temperature=0,
                 timeout=time_limit,
-                **options,
             )
     except (TimeoutError, openai.APITimeoutError):
         problem = f"no answer in {time_limit:.0f} s"
@@ -226,11 +203,15 @@ async def _try_once(
             _ms_since(started),
             problem=f"HTTP {error.status_code}",
             worth_repeating=error.status_code >= 500,
-            model_is_broken=True,
+            wait_s=WAIT_AFTER_AN_ERROR,
         )
     except openai.APIError as error:
         return _Attempt(
-            model, "ERROR", _ms_since(started), problem=type(error).__name__, model_is_broken=True
+            model,
+            "ERROR",
+            _ms_since(started),
+            problem=type(error).__name__,
+            wait_s=WAIT_AFTER_AN_ERROR,
         )
 
     answer = (response.choices[0].message.content or "") if response.choices else ""

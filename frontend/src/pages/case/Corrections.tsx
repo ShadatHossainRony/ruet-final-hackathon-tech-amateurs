@@ -11,6 +11,14 @@ type Answer = Correction["right_answer"];
 const ANSWERS: Record<Answer, string> = {
   FREEZE: "The money should be frozen",
   NO_FREEZE: "The money should not be frozen",
+  RELEASE: "The money should be released",
+  REFUSE_RELEASE: "The freeze should stay",
+};
+const OPPOSITE: Record<Answer, Answer> = {
+  FREEZE: "NO_FREEZE",
+  NO_FREEZE: "FREEZE",
+  RELEASE: "REFUSE_RELEASE",
+  REFUSE_RELEASE: "RELEASE",
 };
 
 /** What officers said about a decision, and what the AI learned from earlier ones. */
@@ -40,7 +48,7 @@ export function Corrections({ step, caseId }: { step: Step; caseId: string }) {
       {writing && step.decision ? (
         <CorrectionForm
           stepId={step.id}
-          answer={step.decision === "FREEZE" ? "NO_FREEZE" : "FREEZE"}
+          answer={OPPOSITE[step.decision]}
           close={() => setWriting(false)}
           refresh={refresh}
         />

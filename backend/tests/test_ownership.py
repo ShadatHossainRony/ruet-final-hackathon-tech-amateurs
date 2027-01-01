@@ -11,6 +11,7 @@ from tests.test_loop import STARTED, joined
 
 COMPLAINT = THEFT | {"intent": "FREEZE_COMPLAINT", "story": "UNCLEAR"}
 RELEASED = {"status": "ACCEPTED"}
+SILENT = {"status": "NO_ANSWER"}
 HELD = {"freeze_id": "FZ-9", "account_id": "BC-1000", "amount": 8_000, "kind": "PERMANENT",
         "basis": "OLD", "status": "ACTIVE"}  # fmt: skip
 
@@ -24,26 +25,29 @@ REGULAR = [paid("TX-11", "2026-10-31"), paid("TX-12", "2026-11-30"), paid("TX-13
 
 
 @pytest.fixture
-def complaint(city, model, monkeypatch):
-    """A customer whose money is frozen. The release rule wants a check and a statement."""
+def release_needs() -> list[str]:
+    return ["ACCOUNT_CHECK", "STATEMENT"]
+
+
+@pytest.fixture
+def complaint(city, model, release_needs, monkeypatch):
+    """A customer whose money is frozen, and a bank that says what a release needs."""
     from app.documents import freeze_check
     from app.documents.freeze_rules import BankRules
 
-    rules = BankRules.model_validate(
-        {"freezes": [rule() | {"basis": "X-1"}], "channels": [],
-         "release": {"document": "X-1", "needs": [{"evidence": "ACCOUNT_CHECK", "above": 0},
-                                                  {"evidence": "STATEMENT", "above": 0}]}}
-    )  # fmt: skip
-
     async def rules_of(run_id, bank_id, at):
-        return rules
+        needs = [{"evidence": evidence, "above": 0} for evidence in release_needs]
+        return BankRules.model_validate(
+            {"freezes": [rule() | {"basis": "X-1"}], "channels": [],
+             "release": {"document": "X-1", "needs": needs}}
+        )  # fmt: skip
 
     monkeypatch.setattr(freeze_check, "rules_of", rules_of)
     model.claims = COMPLAINT
     model.verdict = {"verdict": "SUPPORTED", "reason": "It fits."}
     city.accounts["BC-1000"] = {
         "account_id": "BC-1000", "bank": "BCB", "view": "FULL", "type": "PERSONAL",
-        "opened": "2022-01-01", "monthly": [], "balance": 9_000, "freezes": [HELD],
+        "opened": "2022-01-01", "monthly": [], "balance": 9_000, "freezes": [dict(HELD)],
     }  # fmt: skip
     city.transfers = list(REGULAR)
     city.results = {"ASK_CALLER": [STATEMENT] * 3, "RELEASE_FREEZE": [RELEASED]}
@@ -93,10 +97,98 @@ def test_money_that_somebody_reported_as_stolen_stays_frozen(
     assert "RELEASE_REFUSED" in [closed["outcome"] for closed in city.closed]
 
 
-def test_an_unsure_comparison_gets_a_second_look(city, complaint, model, work) -> None:
-    model.verdict = {"verdict": "UNCLEAR", "reason": "Hard to say."}
+@pytest.mark.parametrize(
+    ("verdict", "answer", "outcome"),
+    [("UNCLEAR", STATEMENT, "RELEASED"), ("UNCLEAR", SILENT, "RELEASE_REFUSED"),
+     ("SUPPORTED", SILENT, "RELEASED"), ("CONTRADICTED", SILENT, "RELEASE_REFUSED")],
+)  # fmt: skip
+def test_without_an_answer_only_clear_records_are_enough(
+    city, complaint, model, work, release_needs, verdict, answer, outcome
+) -> None:
+    release_needs[:] = ["ACCOUNT_CHECK"]
+    model.verdict = {"verdict": verdict, "reason": "Because."}
+    city.results["ASK_CALLER"] = [answer] * 3
+    work(joined(), STARTED, complaint, rounds=8)
+    assert [closed["outcome"] for closed in city.closed] == [outcome]
+
+
+def test_a_bank_that_wants_a_statement_keeps_the_money_without_one(city, complaint, work) -> None:
+    city.results["ASK_CALLER"] = [SILENT] * 3
+    work(joined(), STARTED, complaint, rounds=8)
+    assert city.requests("RELEASE_FREEZE") == []
+    assert [closed["outcome"] for closed in city.closed] == ["RELEASE_REFUSED"]
+
+
+def test_when_the_model_is_down_we_try_again_later(city, complaint, model, work) -> None:
+    good, model.verdict = model.verdict, None
     work(joined(), STARTED, complaint)
-    assert [r.strong for r in model.asked if r.purpose == "decide"] == [False, True]
+    assert city.closed == [] and city.requests("RELEASE_FREEZE") == []
+    model.verdict = good
+    work()
+    assert [closed["outcome"] for closed in city.closed] == ["RELEASED"]
+
+
+def test_we_wait_for_an_answer_that_was_promised(city, complaint, work) -> None:
+    city.results["ASK_CALLER"] = [{"status": "LATER", "text": "I look for it"}]
+    work(joined(), STARTED, complaint)
+    assert city.closed == [] and city.requests("RELEASE_FREEZE") == []
+    assert len(city.requests("ASK_CALLER")) == 1
+
+
+def test_a_report_that_we_did_not_believe_keeps_nothing_frozen(
+    city, complaint, model, work, sql
+) -> None:
+    work(joined(), STARTED, complaint, rounds=1)
+    sql("insert into cases (run_id, kind, opened_at) select id, 'THEFT', now() from runs")
+    sql("insert into case_transfers (case_id, ref, from_account, from_bank, to_account, to_bank,"
+        " amount, stolen, city_at) select id, 'TX-13', 'OH-77', 'OHB', 'BC-1000', 'BCB', 8000, 8000, now()"
+        " from cases where kind = 'THEFT'")  # fmt: skip
+    sql("insert into case_steps (case_id, kind, title, city_at, detail) select id, 'DECISION',"
+        " 'Do not freeze', now(), '{\"decision\": \"NO_FREEZE\"}' from cases"
+        " where kind = 'THEFT'")  # fmt: skip
+    work(rounds=6)
+    assert len(city.requests("RELEASE_FREEZE")) == 1
+
+
+def test_the_freeze_that_the_caller_means_and_its_bank(city, complaint, model, work, sql) -> None:
+    other = HELD | {"freeze_id": "FZ-8", "amount": 50_000}
+    city.accounts["BC-1000"]["freezes"] = [other, dict(HELD)]
+    model.claims = COMPLAINT | {"amount_taka": 8_000}
+    work(joined(), STARTED, complaint)
+    assert [request["freeze_id"] for request in city.requests("RELEASE_FREEZE")] == ["FZ-9"]
+    assert ("BCB", "HOLDER") in sql("select bank_id, role from case_banks")
+
+
+def test_an_officer_can_correct_a_release(city, complaint, work, sql) -> None:
+    work(joined(), STARTED, complaint)
+    sql("insert into users (email, name, password_hash, role, bank_id, status) values"
+        " ('o@example.test', 'Officer', 'x', 'OFFICER', 'BCB', 'APPROVED')")  # fmt: skip
+    sql("insert into corrections (step_id, bank_id, created_by, right_answer, reason, features)"
+        " select s.id, 'BCB', u.id, 'REFUSE_RELEASE', 'This payer was a fraud', s.features"
+        " from case_steps s, users u where s.kind = 'DECISION'")  # fmt: skip
+    frozen = HELD | {"freeze_id": "FZ-10", "account_id": "BC-1001"}
+    account = {"account_id": "BC-1001", "freezes": [frozen]}
+    city.accounts["BC-1001"] = city.accounts["BC-1000"] | account
+    city.transfers += [paid(f"TX-2{n}", f"2026-{day}", to="BC-1001")
+                       for n, day in enumerate(["10-31", "11-30", "12-31"])]  # fmt: skip
+    other = {"id": "C-2", "name": "Another", "accounts": ["BC-1001"]}
+    work(message(7, transfer_ref=None, customer=other))
+    [(reason, effect)] = sql(
+        "select s.reason, u.effect from correction_uses u join case_steps s on s.id = u.step_id"
+    )
+    assert "-3 points" in effect and "officer of BCB" in reason
+
+
+def test_the_comparison_sees_what_the_bank_calls_usual(city, complaint, model, work, sql) -> None:
+    sql("insert into documents (document_id, issuer, title, issued, effective, body,"
+        " extraction_method, content_hash) values"
+        " ('X-7', 'BCB', 'Limits', '2026-01-01', '2026-01-01',"
+        "  'The usual monthly total for a student account is 60,000 Tk', 'ORIGINAL', 'a'),"
+        " ('X-8', 'NEON', 'Limits', '2026-01-01', '2026-01-01',"
+        "  'The usual monthly total for a student account is 10,000 Tk', 'ORIGINAL', 'b')")  # fmt: skip
+    work(joined(), STARTED, complaint)
+    [request] = [request for request in model.asked if request.purpose == "decide"]
+    assert "60,000 Tk" in request.user and "10,000 Tk" not in request.user
 
 
 def test_a_stranger_gets_no_release(city, complaint, model, work) -> None:

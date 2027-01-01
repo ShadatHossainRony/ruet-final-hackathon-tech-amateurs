@@ -762,7 +762,7 @@ export interface components {
              * Right Answer
              * @enum {string}
              */
-            right_answer: "FREEZE" | "NO_FREEZE";
+            right_answer: "FREEZE" | "NO_FREEZE" | "RELEASE" | "REFUSE_RELEASE";
             /** Reason */
             reason: string;
         };
@@ -784,7 +784,7 @@ export interface components {
              * Right Answer
              * @enum {string}
              */
-            right_answer: "FREEZE" | "NO_FREEZE";
+            right_answer: "FREEZE" | "NO_FREEZE" | "RELEASE" | "REFUSE_RELEASE";
             /** Reason */
             reason: string;
             /**
@@ -1302,10 +1302,7 @@ export interface components {
         SignUp: {
             /** Name */
             name: string;
-            /**
-             * Email
-             * Format: email
-             */
+            /** Email */
             email: string;
             /** Password */
             password: string;
@@ -1361,7 +1358,7 @@ export interface components {
             evidence_ids: string[];
             action: components["schemas"]["StepAction"] | null;
             /** Decision */
-            decision: ("FREEZE" | "NO_FREEZE") | null;
+            decision: ("FREEZE" | "NO_FREEZE" | "RELEASE" | "REFUSE_RELEASE") | null;
             /** Corrections */
             corrections: components["schemas"]["CorrectionRow"][];
             /** Uses */

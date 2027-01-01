@@ -150,7 +150,8 @@ def honest_signs(place: Place, now: datetime) -> list[Sign]:
 
 def sign_of_correction(bank_id: str, right_answer: str) -> Sign:
     """It changes how sure we are. An honest shop, a bank's rule and missing evidence stay."""
-    points = WEIGHT_OF_AN_OFFICER if right_answer == "FREEZE" else -WEIGHT_OF_AN_OFFICER
+    for_it = right_answer in ("FREEZE", "RELEASE")
+    points = WEIGHT_OF_AN_OFFICER if for_it else -WEIGHT_OF_AN_OFFICER
     return Sign("OFFICER", points, f"an officer of {bank_id} corrected us in a similar case")
 
 

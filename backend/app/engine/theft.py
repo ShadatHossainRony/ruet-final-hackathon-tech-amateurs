@@ -4,7 +4,6 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -25,7 +24,7 @@ from app.db.models import (
 from app.db.session import new_session
 from app.documents.freeze_check import FreezePlan, Plan, plan_confirmation, plan_freeze
 from app.documents.freeze_rules import rules_of
-from app.engine.actions import OPEN, actions_of, ask, start
+from app.engine.actions import NOT_SENT, OPEN, actions_of, ask, start
 from app.engine.answers import (
     check_police_reports,
     everything_said,
@@ -46,10 +45,10 @@ from app.engine.judgement import (
     signs_of_account,
     signs_of_claim,
 )
+from app.engine.learning import find_correction, note_use
 from app.engine.tracing import CASH, UNKNOWN, Place, Trail, trace
 from app.engine.transfers import MOST_DIFFERENCE, REPORTED, find_transfer
 from app.engine.words import taka
-from app.records.corrections import find_corrections, save_correction_use
 from app.records.steps import add_step
 
 FREEZE_ACTIONS = ("REQUEST_FREEZE", "CONFIRM_FREEZE", "ESCALATE")
@@ -101,7 +100,8 @@ async def work_on_theft(run: RunContext, case: Case) -> bool:
         for place in trail.places:
             if not honest_signs(place, now):
                 await _freeze(run, case, place)
-    await keep_freezes(run, case)
+    if judgement is None or judgement.decision != "NO_FREEZE":
+        await keep_freezes(run, case)  # otherwise a temporary freeze ends by itself
     return await _is_settled(case, judgement, trail)
 
 
@@ -297,20 +297,13 @@ async def _decide(
     has_statement = claim.has_statement or await _no_answer(case)
     judgement = judge(signs, has_statement)
     alike = features(judgement, claim.story, first.account, now)
-    correction = await _find_correction(case.id, alike)
+    correction = await find_correction(case.id, alike)
     if correction:
         signs.append(sign_of_correction(correction.bank_id, correction.right_answer))
         judgement = judge(signs, has_statement)
     left = sum(place.remaining for place in trail.places)
     await _save_decision(run, case, judgement, claim, first, left, correction)
     return judgement
-
-
-async def _find_correction(case_id: uuid.UUID, alike: dict[str, Any]) -> Correction | None:
-    """What an officer of a bank in this case said about a similar decision."""
-    async with new_session() as db:
-        banks = list(await db.scalars(select(CaseBank.bank_id).where(CaseBank.case_id == case_id)))
-        return next(iter(await find_corrections(db, banks, alike)), None)
 
 
 async def _claim(case_id: uuid.UUID, reported: Transfer) -> Claim:
@@ -405,9 +398,7 @@ async def _save_decision(
             evidence_ids=[*first.arrivals, account_id],
         )
         if correction:
-            points = sign_of_correction(correction.bank_id, correction.right_answer).points
-            effect = f"It changed the total by {points:+} points. We decided: {title}."
-            await save_correction_use(db, correction.id, step_id, effect)
+            await note_use(db, correction, step_id, title)
         await db.execute(
             update(Case).where(Case.id == case.id).values(confidence=judgement.confidence)
         )
@@ -559,7 +550,11 @@ async def held_on(case_id: uuid.UUID, account_id: str) -> Held:
             for freeze in freezes
             if freeze.status in ("STARTING", "ACTIVE", "UNDER_REVIEW")
         ),
-        refusals=[action.reason or "" for action in requests if action.status == "FAILED"],
+        refusals=[
+            action.reason or ""
+            for action in requests
+            if action.status == "FAILED" and action.reason != NOT_SENT
+        ],
         is_waiting=any(action.status in OPEN for action in requests),
     )
 
@@ -593,17 +588,20 @@ async def _make_it_last(run: RunContext, case: Case, freeze: Freeze) -> None:
     tries = [
         action.request
         for action in await actions_of(case.id, "CONFIRM_FREEZE")
-        if action.request["freeze_id"] == freeze.freeze_id
+        if action.request["freeze_id"] == freeze.freeze_id and action.reason != NOT_SENT
     ]
     if await actions_of(case.id, "CONFIRM_FREEZE", statuses=OPEN):
         return
     plans = await plan_confirmation(
         run.run_id, case.id, freeze.account_id, freeze.amount, freeze.basis or "", now
     )
-    plan = next((plan for plan in plans if plan.is_ready), None)
     # The same again would be refused again.
     sent = [(request["basis"], request["evidence"]) for request in tries]
-    if plan and (plan.basis, plan.evidence) not in sent:
+    ready = [plan for plan in plans if plan.is_ready]
+    plan = next(iter(ready), None)
+    new = next((plan for plan in ready if (plan.basis, plan.evidence) not in sent), None)
+    if new:
+        plan = new
         await start(
             run,
             case,

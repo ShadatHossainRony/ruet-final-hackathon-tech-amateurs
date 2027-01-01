@@ -10,9 +10,8 @@ x-backend: &backend
     DATABASE_URL: postgresql://postgres:local@db:5432/golden_hour
     CITY_URL: http://city:12027
     CITY_KEY: ${CITY_KEY:-}
-    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-    OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.tokens.bd/v1}
-    OPENAI_BACKUP_API_KEY: ${OPENAI_BACKUP_API_KEY:-}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    LLM_BASE_URL: ${LLM_BASE_URL:-https://api.tokens.bd/v1}
 
 services:
   # The Test Runner of the organizers

@@ -65,7 +65,6 @@ class LLMRequest:
     schema: dict                 # JSON Schema of the answer
     timeout_s: float = 30
     max_tokens: int = 800        # of the answer. Bangla needs many
-    strong: bool = False         # GPT-6.3 Astra, for a second look at an unsure case
     run_id: UUID | None = None
     case_id: UUID | None = None
     message_id: UUID | None = None
@@ -75,11 +74,11 @@ class LLMResult:
     data: dict | None            # matches the schema when status is OK
     cost_usd: Decimal
     latency_ms: int
-    model: str                   # who answered. It may be the backup
+    model: str
 ```
 
 - It never raises for a model failure. The engine handles all four statuses.
-- GPT-5.6 Luna answers. If it is down, too slow or refuses because of a rate limit, the second attempt goes to Claude Haiku 5.5. A broken model rests for a minute. With `strong=True`, GPT-6.3 Astra answers. It costs about seven times as much, so use it only after the first answer was unsure. Look at `model`: if Astra is down, the backup has answered, and the case is still unsure.
+- Claude Haiku 5.5 answers. It is the only model. After a timeout, a server error, a rate limit or an answer in the wrong form, it is asked once more. After a refused key or request, it isn't.
 - It saves every attempt with its cost by itself, also the failed ones.
 - It makes at most two attempts, and both together stay within `timeout_s`. The first gets at most 60% of the time that is left after waiting.
 - It replaces phone numbers in `user` before the text leaves our server.
@@ -223,7 +222,7 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
 | `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
 | `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
-| `POST /steps/{id}/corrections` | officer | The correction. Fields: `right_answer` (`FREEZE` or `NO_FREEZE`, not what the AI decided) and `reason`. `409 ALREADY_CORRECTED` if the bank has an active one |
+| `POST /steps/{id}/corrections` | officer | The correction. Fields: `right_answer` (`FREEZE`, `NO_FREEZE`, `RELEASE` or `REFUSE_RELEASE`: the opposite of what the AI decided) and `reason`. `409 ALREADY_CORRECTED` if the bank has an active one |
 | `DELETE /corrections/{id}` | officer | `204`. Later decisions don't use it any more |
 | `GET /health` | anyone | Database state, worker heartbeat, deployed Git commit |
 

@@ -5,8 +5,10 @@ to release it, because thieves own accounts too.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -14,9 +16,19 @@ from sqlalchemy.dialects.postgresql import insert
 from app.city.errors import CityError
 from app.city.models import Account, AccountTransfer
 from app.city.models import Freeze as CityFreeze
-from app.db.models import Action, Case, CaseTransfer, Evidence, Freeze, Message
+from app.db.models import (
+    Action,
+    Case,
+    CaseBank,
+    CaseStep,
+    CaseTransfer,
+    Evidence,
+    Freeze,
+    Message,
+)
 from app.db.session import new_session
 from app.documents.freeze_check import plan_release
+from app.documents.rules import documents_in_force
 from app.engine.actions import OPEN, actions_of, ask, start
 from app.engine.answers import (
     RIGHT_CODE,
@@ -27,9 +39,18 @@ from app.engine.answers import (
 )
 from app.engine.closing import close
 from app.engine.context import RunContext
-from app.engine.judgement import Sign, day_of, honest_signs
+from app.engine.judgement import Sign, day_of, honest_signs, sign_of_correction
+from app.engine.learning import find_correction, note_use
 from app.engine.tracing import Arrival, Place
-from app.engine.words import NOT_CONFIRMED, NOT_RELEASED, ONLY_THE_OWNER, Say, numbers_in, taka
+from app.engine.words import (
+    NOT_CONFIRMED,
+    NOT_RELEASED,
+    ONLY_THE_OWNER,
+    Say,
+    in_words,
+    numbers_in,
+    taka,
+)
 from app.llm import client as llm
 from app.records.steps import add_step
 
@@ -38,10 +59,19 @@ log = logging.getLogger(__name__)
 ENOUGH_TO_RELEASE = 3
 LOOK_BACK = timedelta(days=200)
 SIM_IS_NEW = timedelta(hours=72)
+# Asking, comparing and releasing still have to fit into the run.
+TIME_TO_FINISH = timedelta(minutes=15)
+SECONDS_BETWEEN_TRIES = 10
 HOLDS = ("STARTING", "ACTIVE", "UNDER_REVIEW")
 
+_ABOUT_ACTIVITY = re.compile(
+    r"ordinary activity|usual (monthly|total|largest)|স্বাভাবিক লেনদেন|releasing a freeze|ফ্রিজ তুলে",
+    re.IGNORECASE,
+)
+
 COMPARE = """A bank froze money in a customer's account. The customer explains where the money
-came from. Compare the explanation with the bank's records. The records are right.
+came from. Compare the explanation with the bank's records. The records are right. The bank's
+documents say what is usual. Their numbers are a guide, and a later circular changes them.
 verdict:
 - SUPPORTED: the records show what we would expect if the explanation is true. For a salary,
   the same payer paid before. For tuition or a shop, such payments came in earlier months too.
@@ -94,7 +124,7 @@ async def work_on_complaint(run: RunContext, case: Case) -> None:
         return
     accounts = others[:1] or message.customer_accounts
 
-    found = await _find_frozen(run, accounts)
+    found = await _find_frozen(run, accounts, claims.amount_taka)
     if found is None:
         await _refuse(
             run, case, claims.language, NOTHING_FROZEN, "We see no freeze on the caller's accounts."
@@ -106,11 +136,24 @@ async def work_on_complaint(run: RunContext, case: Case) -> None:
     if await actions_of(case.id, "ASK_CALLER", statuses=OPEN):
         return
     explanation = await latest_answer(case.id, "SOURCE_OF_MONEY", "RECENT_ACTIVITY")
-    if explanation is None and await ask(
-        run, case, "RECENT_ACTIVITY", "We ask the caller what happened on the account"
-    ):
-        return
+    if explanation is None:
+        if await _is_promised(case) and _has_time(run):
+            return
+        if await ask(
+            run, case, "RECENT_ACTIVITY", "We ask the caller what happened on the account"
+        ):
+            return
     await _decide(run, case, message, claims.language, found, explanation)
+
+
+async def _is_promised(case: Case) -> bool:
+    """The caller looks for the answer and sends it later."""
+    asked = await actions_of(case.id, "ASK_CALLER", statuses=("DONE",))
+    return any((action.result or {}).get("status") == "LATER" for action in asked)
+
+
+def _has_time(run: RunContext) -> bool:
+    return run.clock.ends_at - run.clock.now() > TIME_TO_FINISH
 
 
 # Who is it?
@@ -178,17 +221,21 @@ def count_known_facts(answer: str, transfers: list[AccountTransfer]) -> int:
 # What is frozen?
 
 
-async def _find_frozen(run: RunContext, accounts: list[str]) -> Frozen | None:
-    for account_id in accounts:
-        account = await run.city.account(account_id)
-        for freeze in [*account.freezes, *account.own_freezes]:
-            if freeze.status not in HOLDS:
-                continue
-            since = run.clock.now() - LOOK_BACK
-            transfers = await run.city.transfers(account_id, since=since)
-            transfers.sort(key=lambda transfer: transfer.at)
-            return Frozen(account, transfers, freeze, find_payment(freeze.amount, transfers))
-    return None
+async def _find_frozen(run: RunContext, accounts: list[str], amount: int | None) -> Frozen | None:
+    """With several freezes, the one whose amount is nearest to what the caller says."""
+    found = [
+        (account, freeze)
+        for account in [await run.city.account(account_id) for account_id in accounts]
+        for freeze in [*account.freezes, *account.own_freezes]
+        if freeze.status in HOLDS
+    ]
+    if not found:
+        return None
+    account, freeze = min(found, key=lambda pair: abs(pair[1].amount - amount) if amount else 0)
+    since = run.clock.now() - LOOK_BACK
+    transfers = await run.city.transfers(account.account_id, since=since)
+    transfers.sort(key=lambda transfer: transfer.at)
+    return Frozen(account, transfers, freeze, find_payment(freeze.amount, transfers))
 
 
 def find_payment(amount: int, transfers: list[AccountTransfer]) -> AccountTransfer | None:
@@ -231,6 +278,12 @@ async def _save_what_we_found(run: RunContext, case: Case, found: Frozen) -> Non
         )
         if is_new is None:
             return
+        # The bank that holds the money may be another one than the caller wrote to.
+        await db.execute(
+            insert(CaseBank)
+            .values(case_id=case.id, bank_id=account.bank, role="HOLDER")
+            .on_conflict_do_nothing()
+        )
         if payment:
             await db.execute(
                 insert(Evidence)
@@ -282,48 +335,100 @@ async def _decide(
     found: Frozen,
     explanation: str | None,
 ) -> None:
-    async with new_session() as db:
-        reported = await db.scalar(
-            select(CaseTransfer.ref)
-            .join(Case, Case.id == CaseTransfer.case_id)
-            .where(
-                Case.run_id == run.run_id,
-                Case.kind == "THEFT",
-                CaseTransfer.to_account == found.account.account_id,
-                CaseTransfer.stolen > 0,
-            )
-            .limit(1)
-        )
-    signs = signs_of_records(found, bool(reported), run.clock.now())
+    now = run.clock.now()
+    is_reported = await _is_reported(run, found.account.account_id)
     verdict, comparison = await _compare(run, case, message, found, explanation)
-    points = sum(sign.points for sign in signs)
-    points += {"SUPPORTED": 1, "CONTRADICTED": -3}.get(verdict, 0)
-    releases = points >= ENOUGH_TO_RELEASE and not reported
-    reason = "; ".join(f"{sign.text} ({sign.points:+})" for sign in signs)
-    reason = f"{reason[:1].upper()}{reason[1:]}. {comparison} Total {points}."
+    if verdict is None and _has_time(run):
+        run.look_again(case.id, SECONDS_BETWEEN_TRIES)
+        return
+    signs = signs_of_records(found, is_reported, now)
+    if verdict == "SUPPORTED":
+        signs.append(Sign("STORY", 2, "the records support the explanation"))
+    elif verdict == "CONTRADICTED":
+        signs.append(Sign("STORY", -3, "the records contradict the explanation"))
+    # Without an answer to our question, only records that clearly support the caller are enough.
+    is_possible = not is_reported and (
+        verdict == "SUPPORTED" or (verdict == "UNCLEAR" and explanation is not None)
+    )
+    releases, points = _adds_up(signs, is_possible)
+    alike = _features(found, signs, releases)
+    correction = await find_correction(case.id, alike)
+    if correction:
+        signs.append(sign_of_correction(correction.bank_id, correction.right_answer))
+        releases, points = _adds_up(signs, is_possible)
+    title = f"{'Release' if releases else 'Keep'} the freeze {found.freeze.freeze_id}"
+    reason = "; ".join(f"{sign.text} ({sign.points:+})" for sign in signs) or "no signs"
+    reason = f"{reason[:1].upper()}{reason[1:]}. Total {points}. {comparison}"
     async with new_session.begin() as db:
-        await add_step(
+        step_id = await add_step(
             db,
             case.id,
             "DECISION",
-            f"{'Release' if releases else 'Keep'} the freeze {found.freeze.freeze_id}",
-            city_at=run.clock.now(),
+            title,
+            city_at=now,
             reason=reason,
-            uncertainty="The records don't settle it." if verdict == "UNCLEAR" else None,
+            uncertainty=None
+            if verdict in ("SUPPORTED", "CONTRADICTED")
+            else "The records don't settle it.",
             detail={"decision": "RELEASE" if releases else "REFUSE_RELEASE", "points": points},
-            features={
-                "decision": "RELEASE" if releases else "REFUSE_RELEASE",
-                "case_kind": "FREEZE_COMPLAINT",
-                "account_type": found.account.type,
-                "dealt_before": any(sign.family == "RELATIONSHIP" for sign in signs),
-            },
+            features=_features(found, signs, releases),
+            evidence_ids=[
+                found.account.account_id,
+                *([found.payment.ref] if found.payment else []),
+            ],
         )
+        if correction:
+            await note_use(db, correction, step_id, title)
         saved = await db.get_one(Case, case.id)
-        saved.confidence = "LOW" if verdict == "UNCLEAR" else "MEDIUM" if points < 5 else "HIGH"
+        is_sure = verdict in ("SUPPORTED", "CONTRADICTED")
+        saved.confidence = "LOW" if not is_sure else "MEDIUM" if 0 <= points < 5 else "HIGH"
     if not releases:
         await _refuse(run, case, language, NOT_CONFIRMED, "The records don't support a release.")
         return
     await _ask_for_release(run, case, language, found, reason)
+
+
+def _adds_up(signs: list[Sign], is_possible: bool) -> tuple[bool, int]:
+    points = sum(sign.points for sign in signs)
+    return is_possible and points >= ENOUGH_TO_RELEASE, points
+
+
+def _features(found: Frozen, signs: list[Sign], releases: bool) -> dict[str, Any]:
+    """What similar complaints are compared by, when an officer has corrected a decision."""
+    return {
+        "decision": "RELEASE" if releases else "REFUSE_RELEASE",
+        "case_kind": "FREEZE_COMPLAINT",
+        "account_type": found.account.type,
+        "dealt_before": any(s.family == "RELATIONSHIP" and s.points > 0 for s in signs),
+        "moved_on_fast": any(s.family == "FLOW" for s in signs),
+        "usual_amount": any(s.family == "PROFILE" and s.points == 1 for s in signs),
+    }
+
+
+async def _is_reported(run: RunContext, account_id: str) -> bool:
+    """By a theft report that we believe. A liar can't keep somebody's money frozen."""
+    async with new_session() as db:
+        cases = await db.scalars(
+            select(CaseTransfer.case_id)
+            .join(Case, Case.id == CaseTransfer.case_id)
+            .where(
+                Case.run_id == run.run_id,
+                Case.kind == "THEFT",
+                CaseTransfer.to_account == account_id,
+                CaseTransfer.stolen > 0,
+            )
+            .distinct()
+        )
+        for case_id in cases:
+            detail = await db.scalar(
+                select(CaseStep.detail)
+                .where(CaseStep.case_id == case_id, CaseStep.kind == "DECISION")
+                .order_by(CaseStep.id.desc())
+                .limit(1)
+            )
+            if detail is None or detail["decision"] != "NO_FREEZE":
+                return True
+    return False
 
 
 def signs_of_records(found: Frozen, is_reported: bool, now: datetime) -> list[Sign]:
@@ -366,47 +471,53 @@ def signs_of_records(found: Frozen, is_reported: bool, now: datetime) -> list[Si
 
 async def _compare(
     run: RunContext, case: Case, message: Message, found: Frozen, explanation: str | None
-) -> tuple[str, str]:
-    if explanation is None:
-        return "UNCLEAR", "The caller gave no explanation."
+) -> tuple[str | None, str]:
+    """A verdict with its reason. None if the model didn't answer."""
     lines = [
         f"{transfer.at:%Y-%m-%d} {transfer.dir} {transfer.amount} Tk, other side "
         f"{transfer.other or 'unknown'}, note: {transfer.memo or '-'}"
         for transfer in found.transfers[-60:]
     ]
-    frozen = found.payment.ref if found.payment else "unknown"
+    payment = found.payment
+    came_with = f"{payment.amount} Tk from {payment.other}, {payment.ref}" if payment else "unknown"
     text = "\n".join(
         [
+            *await _guides(run, found.account.bank),
             f"Account type {found.account.type}, opened {found.account.opened}.",
-            f"Frozen: {found.freeze.amount} Tk, which came with "
-            + (f"{found.payment.amount} Tk from {found.payment.other}." if found.payment else "?"),
-            f"(payment {frozen})",
+            f"Frozen: {found.freeze.amount} Tk. The payment it came with: {came_with}.",
             "Transfers of this account, the oldest first:",
             *lines,
             "The customer wrote:",
             message.body,
-            "The customer explained:",
-            explanation,
+            "We asked where the money came from. The customer answered:",
+            explanation or "(no answer)",
         ]
     )
-    result = None
-    for strong in (False, True):  # a second look only when the first one is unsure
-        result = await llm.complete(
-            llm.LLMRequest(
-                purpose="decide",
-                system=COMPARE,
-                user=text,
-                schema=VERDICT,
-                strong=strong,
-                run_id=run.run_id,
-                case_id=case.id,
-            )
+    result = await llm.complete(
+        llm.LLMRequest(
+            purpose="decide",
+            system=COMPARE,
+            user=text,
+            schema=VERDICT,
+            run_id=run.run_id,
+            case_id=case.id,
         )
-        if result.status != "OK" or result.data["verdict"] != "UNCLEAR":
-            break
-    if result is None or result.status != "OK":
-        return "UNCLEAR", "Nobody could compare the explanation with the records."
+    )
+    if result.status != "OK":
+        return None, "Nobody could compare the explanation with the records."
     return result.data["verdict"], result.data["reason"]
+
+
+async def _guides(run: RunContext, bank_id: str) -> list[str]:
+    """What this bank says about releases and about what is usual, as it applies now."""
+    async with new_session() as db:
+        documents = await documents_in_force(db, run.run_id, bank_id, run.clock.now())
+    return [
+        f"Document {document.document_id} of the bank, in force from {document.effective}:\n"
+        f"{document.body}\n"
+        for document in documents
+        if document.issuer == bank_id and document.body and _ABOUT_ACTIVITY.search(document.body)
+    ]
 
 
 # Releasing and closing
@@ -420,7 +531,7 @@ async def _ask_for_release(
         run.run_id, case.id, account.account_id, freeze.amount, run.clock.now()
     )
     if plan is None or not plan.is_ready:
-        missing = ", ".join(plan.missing) if plan else "a rule for releases"
+        missing = ", ".join(map(in_words, plan.missing)) if plan else "a rule for releases"
         await _refuse(run, case, language, NOT_RELEASED, f"The bank also wants: {missing}.")
         return
     await start(

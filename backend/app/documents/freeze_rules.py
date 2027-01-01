@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 READING = "1"  # change it with the instructions or the form, and all documents are read again
 SECONDS_TO_READ = 60
+MOST_READINGS = 2  # the second one is told what was wrong with the first
 
 # Many manuals only mention freezes. Those that regulate them name what a request must contain.
 _FREEZE = re.compile(r"freez|froze|ফ্রিজ|স্থগিত", re.IGNORECASE)
@@ -164,16 +165,18 @@ async def _saved_rules(key: bytes) -> BankRules | None:
 
 
 async def _read(documents: list[Document], run_id: uuid.UUID | None) -> BankRules | None:
-    for strong in (False, True):
+    text = "\n\n".join(_with_heading(document) for document in documents)
+    mistakes: list[str] = []
+    for _ in range(MOST_READINGS):
+        problems = f"\n\nAn earlier reading had these mistakes: {'; '.join(mistakes)}"
         result = await llm.complete(
             llm.LLMRequest(
                 purpose="read_rule",
                 system=INSTRUCTIONS,
-                user="\n\n".join(_with_heading(document) for document in documents),
+                user=text + (problems if mistakes else ""),
                 schema=BankRules.model_json_schema(),
                 timeout_s=SECONDS_TO_READ,
                 max_tokens=2000,
-                strong=strong,
                 run_id=run_id,
             )
         )

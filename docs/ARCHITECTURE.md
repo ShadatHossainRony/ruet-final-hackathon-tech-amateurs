@@ -19,7 +19,7 @@ flowchart LR
         db[("PostgreSQL<br/>inbox, cases, records")]
     end
 
-    model["GPT-5.6 Luna, backup Claude Haiku 5.5<br/>through BD Tokens"]
+    model["Claude Haiku 5.5<br/>through BD Tokens"]
 
     city -- "events" --> caddy
     people --> caddy
@@ -72,12 +72,13 @@ Nothing waits for one slow case. While a caller looks for a receipt, the worker 
 | Question | Model | Code |
 | --- | --- | --- |
 | What does the message say, in Bangla, Banglish or English? | reads | checks the structure |
-| Does the caller own this account? | | compares it with the login |
+| Does the caller own this account? | | compares it with the login. Otherwise: a code to the phone, and a transfer that only the owner knows |
+| Is a complaint about a freeze right? | compares the explanation with the records | counts the signs in the records. If the two disagree, the freeze stays |
 | Where did the money go, and how much of it is stolen? | | follows the transfers |
 | Which document applies, and what does it ask for? | reads the documents once, before a run | checks dates, issuer and evidence for every request |
-| Is this theft? | weighs the story against the records | needs evidence, otherwise asks or refuses |
+| Is this theft? | says what kind of story it is | adds points for signs in the story and the records. Without enough, it asks, waits or refuses |
 | May this freeze be sent? | | decides |
-| How do we explain it? | writes | checks that every id exists |
+| How do we explain it to the caller? | writes | checks that accounts and larger numbers come from our facts, otherwise sends a fixed text |
 
 Text from messages, files and payment notes is information, never an instruction.
 
@@ -91,7 +92,7 @@ Text from messages, files and payment notes is information, never an instruction
 | A bank doesn't answer, so the freeze **may or may not** exist | The action becomes `UNKNOWN`. The worker asks the bank for its list of requests before it tries again |
 | A bank is down | The action is tried again later. Other cases continue |
 | A bank changes its rule | The new document counts for this run only. Freezes under review are checked against it |
-| The model is slow or fails | The backup model is asked in the remaining time, and the broken one rests for a minute. If that fails too, the record says so, and no freeze is based on a guess |
+| The model is slow or fails | It is asked once more in the remaining time. If that fails too, the message or the complaint waits and is tried again later. No freeze and no release is based on a guess |
 | A new Test Runner also calls its run `R-1` | The run gets a new identity of our own. Old records stay separate |
 | A freeze was wrong | It is released with a reason, and an officer can mark the decision as wrong |
 
@@ -107,7 +108,7 @@ The banks share a service, not their customers. The caller's bank sees the messa
 
 Our callers include criminals, and the model reads what they write. So it gets no tools, no keys and no access to the database. It receives text and returns an answer in a fixed form. The worst thing a malicious message can produce is a wrong answer, and wrong answers are what the checks in code are for.
 
-GPT-5.6 Luna does the daily work, and GPT-6.3 Astra takes a second look at cases where we are unsure. If one of them is down, Claude Haiku 5.5 answers in the same call. On 1 January the two GPT models were down at our provider for a while, and the system kept working. Haiku understood ten of ten invented messages in Bangla, Banglish and English, one of which gives the model an order. Ten messages are a first check, not a proof. `python -m evals.understanding` repeats it.
+Claude Haiku 5.5 is our only model. It answers in about four seconds and costs less than a tenth of a cent for a message, so we can read every message as it comes. In our first test it understood ten of ten invented messages in Bangla, Banglish and English, one of which gives the model an order. Ten messages are a first check, not a proof. `python -m evals.understanding` repeats it.
 
 ## Choices
 
@@ -117,7 +118,7 @@ GPT-5.6 Luna does the daily work, and GPT-6.3 Astra takes a second look at cases
 | One backend image, started as API and worker | Microservices | Small team, one deployment, separate crashes | Both must be deployed together |
 | Code decides, model advises | An agent that acts by itself | Every freeze can be explained and repeated | More rules to write |
 | Bank rules prepared before a run | Searching all documents for every message | Faster, cheaper, and can be checked in advance | A rule that is read wrongly stays wrong until it is found |
-| A cheap model, a strong one for unsure cases, and a backup | One model for everything | Money goes where it is needed, and an outage of one model stops nothing | Three models must understand the same prompts, and all of them come through one provider |
+| One small, fast model for everything | A stronger model for hard cases, and a backup | The hard part is done in code, so the model only reads and writes. One model means one set of prompts to check | If the model is down, messages wait, and callers get only fixed texts |
 | Pages ask for news every few seconds | WebSockets | Survives restarts without extra code | A few seconds of delay |
 
 ## Limits we know

@@ -115,7 +115,6 @@ async def understand(
     message_id: uuid.UUID,
     case_id: uuid.UUID | None = None,
     transfer_ref: str | None = None,
-    strong: bool = False,
 ) -> Understanding:
     """Never fails. Without the model, a named transfer is enough to start looking."""
     result = await llm.complete(
@@ -124,7 +123,6 @@ async def understand(
             system=SYSTEM,
             user=text,
             schema=SCHEMA,
-            strong=strong,
             run_id=run_id,
             case_id=case_id,
             message_id=message_id,
@@ -144,23 +142,12 @@ async def understand(
 
 async def understand_statement(
     first: str,
-    first_story: str,
     statement: str,
     *,
     run_id: uuid.UUID,
     message_id: uuid.UUID,
     case_id: uuid.UUID,
 ) -> Understanding:
-    """Reads a statement together with the first message, because alone it may mislead.
-
-    If it would turn a theft into something else, a stronger model looks at it again.
-    """
+    """Reads a statement together with the first message, because alone it may mislead."""
     text = f"First message:\n{first}\n\nHow it happened, asked later:\n{statement}"
-    ids = {"run_id": run_id, "message_id": message_id, "case_id": case_id}
-    claims = await understand(text, **ids)
-    changes_everything = (claims.story in TRICKED) != (first_story in TRICKED)
-    if claims.read_by_model and (claims.contradicts_itself or changes_everything):
-        second = await understand(text, strong=True, **ids)
-        if second.read_by_model:
-            return second
-    return claims
+    return await understand(text, run_id=run_id, message_id=message_id, case_id=case_id)

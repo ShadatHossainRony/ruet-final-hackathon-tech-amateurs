@@ -128,8 +128,7 @@ async def read_answers(run: RunContext, case_id: uuid.UUID) -> None:
         if row.body and row.info not in NOT_FOR_THE_MODEL:
             ids = {"run_id": run.run_id, "case_id": case_id, "message_id": message.id}
             if row.info == "HOW_IT_HAPPENED":
-                story = (await everything_said(case_id)).story
-                claims = await understand_statement(message.body, story, row.body, **ids)
+                claims = await understand_statement(message.body, row.body, **ids)
             else:
                 claims = await understand(row.body, **ids)
             if not claims.read_by_model:

@@ -17,7 +17,13 @@ from app.records.masking import Mask
 
 router = APIRouter()
 
-Answer = Literal["FREEZE", "NO_FREEZE"]
+Answer = Literal["FREEZE", "NO_FREEZE", "RELEASE", "REFUSE_RELEASE"]
+OPPOSITE = {
+    "FREEZE": "NO_FREEZE",
+    "NO_FREEZE": "FREEZE",
+    "RELEASE": "REFUSE_RELEASE",
+    "REFUSE_RELEASE": "RELEASE",
+}
 Reason = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=1000, pattern=r"^[^\x00]+$"),
@@ -64,8 +70,8 @@ async def correct_decision(
     )
     if step is None or not step.features:
         raise not_found()
-    if step.features.get("decision") == form.right_answer:
-        raise ApiError(422, "INVALID", "That is what the AI decided. Choose the other answer.")
+    if OPPOSITE.get(step.features.get("decision")) != form.right_answer:
+        raise ApiError(422, "INVALID", "This must be the opposite of what the AI decided.")
     if await _has_correction(db, step_id, officer.bank_id):
         raise ApiError(409, "ALREADY_CORRECTED", "Your bank has already corrected this decision.")
     correction = Correction(

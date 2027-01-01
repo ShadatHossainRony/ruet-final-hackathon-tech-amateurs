@@ -227,7 +227,8 @@ def test_an_invented_number_or_document_is_not_believed(
     add_document("T-1", TEXT)
     model.answers = [form(wrong)] * 2
     assert ask(lambda: rules_of(run_id, "NEON", EVENING)) == [None]
-    assert [request.strong for request in model.requests] == [False, True]
+    first, second = model.requests
+    assert "mistakes" not in first.user and "had these mistakes" in second.user
     assert sql("select count(*) from freeze_rules") == [(0,)]
 
 
