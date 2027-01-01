@@ -36,6 +36,10 @@ class Viewer:
     bank: Bank | None
 
     @property
+    def bank_id(self) -> str | None:
+        return self.user.bank_id
+
+    @property
     def access(self) -> Access:
         if self.user.status == "REJECTED":
             return "REJECTED"
@@ -91,3 +95,4 @@ async def same_site_only(request: Request) -> None:
 
 
 SignedIn = Annotated[Viewer, Depends(signed_in)]
+WithAccess = Annotated[Viewer, Depends(with_access)]

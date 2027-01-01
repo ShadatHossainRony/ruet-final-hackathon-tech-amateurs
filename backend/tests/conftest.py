@@ -11,6 +11,8 @@ from fastapi import Depends
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, create_engine, text
 
+from tests.people import PASSWORD, Person, sign_in
+
 
 @pytest.fixture(scope="session", autouse=True)
 def database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
@@ -52,10 +54,18 @@ def client(running_app: TestClient, database: str) -> TestClient:
 
     engine = create_engine(database)
     with engine.begin() as connection:
-        connection.execute(text("truncate users, runs, heartbeats cascade"))
+        connection.execute(text("truncate users, runs, heartbeats, documents cascade"))
         connection.execute(text("update banks set portal_status = 'NONE', portal_status_at = null"))
     engine.dispose()
     auth.wrong_sign_ins.reset()
     auth.sign_ups.reset()
     running_app.cookies.clear()
     return running_app
+
+
+@pytest.fixture
+def admin(client: TestClient) -> Person:
+    from app.portal.create_admin import create_admin
+
+    client.portal.call(create_admin, "admin@golden-hour.com", "Admin", PASSWORD)
+    return Person(client, sign_in(client, "admin@golden-hour.com"))

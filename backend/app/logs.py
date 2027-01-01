@@ -3,20 +3,15 @@
 import logging
 import re
 
-_SEPARATOR = r"[\s().-]{0,2}"
-# The city writes some phones with hidden digits, such as 01XXX-220871.
-# \d also matches Bangla digits, but the fixed digits need both forms.
-_PHONE = re.compile(
-    rf"(?<!\d)(?:(?:(?:\+|[0০]{{2}}){_SEPARATOR})?[8৮]{_SEPARATOR}[8৮]{_SEPARATOR})?"
-    rf"[0০]{_SEPARATOR}[1১](?:{_SEPARATOR}[\dXx]){{9}}(?!\d)"
-)
+from app.phones import replace_phones
+
 _ESCAPED_BANGLA_DIGIT = re.compile(r"\\u09[eE]([6-9a-fA-F])")
 
 
 def hide_phones(text: str) -> str:
     # JSON may contain Bangla digits as escapes such as \u09e7.
     text = _ESCAPED_BANGLA_DIGIT.sub(lambda m: chr(0x09E0 + int(m[1], 16)), text)
-    return _PHONE.sub("[phone]", text)
+    return replace_phones(text, "[phone]")
 
 
 class PrivateFormatter(logging.Formatter):

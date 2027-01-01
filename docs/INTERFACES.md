@@ -80,9 +80,11 @@ class ExtractedText:
 async def add_step(session, case_id, kind, title, *, city_at, status="DONE",
                    reason=None, uncertainty=None, bank_id=None, detail=None,
                    features=None, document_ids=(), evidence_ids=(), action_id=None) -> int
+
+async def finish_step(session, step_id, status="DONE")    # for a step that was WAITING
 ```
 
-**`title`, `reason`, `uncertainty` and `cases.summary` are read by every bank in the case.** Write account ids there as they are, and the server masks them for other banks. Put names, phone numbers and quotes from the caller into `detail`. `add_step` rejects a phone number in shared text.
+**`title`, `reason`, `uncertainty` and `cases.summary` are read by every bank in the case.** Write account ids there as they are, and the server masks them for other banks. Put names, phone numbers and quotes from the caller into `detail`. If a phone number or a caller's name still gets into shared text, the server hides it. Neither function commits.
 
 ### Notices and corrections
 
@@ -115,7 +117,7 @@ A seed command with invented data exists for development only. It refuses to sta
 
 ## Portal API
 
-Under `/api`, JSON, same origin as the pages. The session is a cookie with `HttpOnly`, `Secure` and `SameSite=Lax`. Lists take `limit` (at most 100) and `before`.
+Under `/api`, JSON, same origin as the pages. The session is a cookie with `HttpOnly`, `Secure` and `SameSite=Lax`. Lists return at most 200 rows. `run` is the `id` from `GET /runs`, because two runs can both be called `R-1`.
 
 | Route | Who | Returns |
 | --- | --- | --- |
@@ -129,11 +131,11 @@ Under `/api`, JSON, same origin as the pages. The session is a cookie with `Http
 | `GET /admin/failures?run=` | admin | Failed events, actions and model calls |
 | `GET /admin/costs?run=` | admin | Total, per case, per purpose, messages without a case |
 | `GET /runs` | officer, admin | Runs, newest first |
-| `GET /cases?run=&status=&attention=` | officer, admin | List of cases |
+| `GET /cases?run=&status=&attention=` | officer, admin | List of cases, urgent and unsure ones first |
 | `GET /cases/{id}` | officer, admin | Case, messages, steps, evidence, freezes, links, cost |
-| `GET /cases/{id}/money` | officer, admin | Nodes and edges for the map |
+| `GET /cases/{id}/money` | officer, admin | Places and moves for the map |
 | `GET /freezes?run=&status=` | officer, admin | Freezes at this bank |
-| `GET /messages?run=&without_case=true` | officer, admin | Messages answered without a case |
+| `GET /messages?run=` | officer, admin | Messages answered without a case |
 | `GET /documents?issuer=&q=&run=`, `GET /documents/{id}`, `GET /documents/{id}/pdf` | officer, admin | Bank documents, read only |
 | `GET /files/{id}/pdf` | officer of the caller's bank, admin | The caller's file |
 | `GET /notices`, `POST /notices`, `PUT /notices/{id}`, `DELETE /notices/{id}` | officer | This bank's notices |
@@ -166,9 +168,9 @@ Errors look like the city's: `{"error": "CODE", "message": "..."}`.
 
 | Value | When |
 | --- | --- |
-| `FREEZE_ENDS_SOON` | A temporary freeze in this case is active |
+| `FREEZE_ENDS_SOON` | A temporary freeze in this case is active. Also in a closed case, because closing doesn't keep the freeze |
 | `RULE_CHANGED` | A freeze is `UNDER_REVIEW` |
-| `ACTION_FAILED` | An action is `FAILED` or `UNKNOWN` |
+| `ACTION_FAILED` | The case is not closed, and an action is `FAILED` or `UNKNOWN` |
 | `UNSURE` | `confidence` is `LOW`, or the newest decision has an `uncertainty` |
 
 ## What each bank sees
@@ -180,6 +182,7 @@ A case can cross banks. The victim's bank must be able to explain the case to it
 | Caller's name, message, files, answers | yes | no, shown as "a customer of BCB" | yes |
 | Own accounts and their owners | yes | yes | yes |
 | Accounts at other banks | `NB-••71`, bank and amount | `BC-••29`, bank and amount | yes |
+| Message to the caller, report to the bank | yes | no | yes |
 | Steps, reasons, uncertainty, documents | yes | yes, with masked accounts | yes |
 | Step `detail` | own only | own only | yes |
 | Freezes | own in full, others as amount and status | own in full, others as amount and status | yes |
