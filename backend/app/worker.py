@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import get_settings
 from app.db.models import Heartbeat
 from app.db.session import engine, new_session
+from app.documents.freeze_rules import prepare_freeze_rules
 from app.documents.library import keep_library
 from app.engine import loop
 from app.logs import setup_logging
@@ -41,6 +42,17 @@ async def keep_beating(stop: asyncio.Event) -> None:
             pass
 
 
+async def prepare_documents(stop: asyncio.Event) -> None:
+    await keep_library(stop)
+    if stop.is_set():
+        return
+    try:
+        await prepare_freeze_rules()
+    except SQLAlchemyError:
+        # They are read when the first case needs them.
+        log.exception("Could not prepare the freeze rules")
+
+
 async def main() -> None:
     setup_logging(get_settings().log_level)
     stop = asyncio.Event()
@@ -52,7 +64,7 @@ async def main() -> None:
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(keep_beating(stop))
         tasks.create_task(loop.run(stop))
-        tasks.create_task(keep_library(stop))
+        tasks.create_task(prepare_documents(stop))
     await engine.dispose()
     log.info("Worker stopped")
 

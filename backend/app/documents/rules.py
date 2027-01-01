@@ -18,9 +18,10 @@ CITY_TIME = timezone(timedelta(hours=6))
 
 
 async def documents_in_force(
-    db: AsyncSession, run_id: uuid.UUID, bank_id: str, at: datetime
+    db: AsyncSession, run_id: uuid.UUID | None, bank_id: str, at: datetime
 ) -> list[Document]:
     """What applies to accounts at this bank at this city time. The latest comes first.
+    Without a run, only the library counts.
 
     Only the bank itself and the City Banking Office can make rules for it. A document
     from anybody else has no force, whatever it says about itself.

@@ -19,12 +19,22 @@ def database(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     server = pgserver.get_server(tmp_path_factory.mktemp("pg"), cleanup_mode="delete")
     os.environ["DATABASE_URL"] = server.get_uri()
     os.environ["CITY_KEY"] = "city-key"
+    url = server.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
+    _stop_if_the_app_uses_another_database(url)
     command.upgrade(Config("alembic.ini"), "head")
-    yield server.get_uri().replace("postgresql://", "postgresql+psycopg://", 1)
+    yield url
     server.cleanup()
 
 
-EMPTY_THE_TABLES = text("truncate users, runs, heartbeats, documents cascade")
+def _stop_if_the_app_uses_another_database(url: str) -> None:
+    """A test file that imports the app at its top fixes the address too early."""
+    from app.config import get_settings
+
+    if get_settings().database_url != url:
+        pytest.exit("Import the app inside the tests, not at the top of the file.", 1)
+
+
+EMPTY_THE_TABLES = text("truncate users, runs, heartbeats, documents, freeze_rules cascade")
 
 
 @pytest.fixture

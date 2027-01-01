@@ -108,8 +108,45 @@ async def documents_in_force(session, run_id, bank_id, at) -> list[Document]   #
 
 - It returns what applies to **accounts at this bank** at this city time: the documents of the bank and of the City Banking Office. Its notices also hold general rules, such as which document wins.
 - It leaves out documents of any other issuer, documents that aren't effective yet, replaced ones, and those withdrawn in this run. So never take a `basis` from anywhere else. A document that gives itself power over all banks is still only text.
-- `document_id` is what the city wants as `basis`. `rule` is empty until the engine fills it, and is emptied when a text changes. An empty `body` means that the PDF can't be read.
+- `document_id` is what the city wants as `basis`. An empty `body` means that the PDF can't be read.
 - The worker loads the library when it starts. `RULE_CHANGE` saves the new document for that run only, and sets the freezes in `freezes_under_review` to `UNDER_REVIEW`. Confirming them is the engine's decision.
+
+### Check a freeze before asking for it
+
+```python
+async def plan_freeze(run_id, case_id, account_id, amount, at) -> list[FreezePlan]           # the best way first
+async def plan_confirmation(run_id, case_id, account_id, amount, basis, at) -> list[Plan]    # basis of the freeze
+async def plan_release(run_id, case_id, account_id, amount, at) -> Plan | None
+
+class Plan:
+    basis: str                   # the document to name
+    evidence: list[str]          # the ids to send
+    missing: list[EvidenceKind]  # TRACE, ACCOUNT_CHECK, STATEMENT, APPROVAL, POLICE_REPORT
+    is_ready: bool               # nothing is missing
+
+class FreezePlan(Plan):
+    kind: "PERMANENT" | "TEMPORARY"
+    amounts: list[int]           # one request for each
+    not_covered: int             # what the bank doesn't freeze in this way
+    channel: "NIGHT" | None
+    lasts_minutes: int | None
+```
+
+- Send a request only when `is_ready`. Otherwise get what is `missing` first: some banks refuse a second request for the same account, even if the first one was rejected.
+- Ask again just before sending. The channel depends on the time, and a rule can change.
+- It decides what the bank wants to see, **not whether the money is stolen**. That decision belongs to the engine, and so does the question whether an owner tells the truth.
+- It finds the evidence in our tables, so commit these rows first:
+
+| For | Row |
+| --- | --- |
+| `TRACE` | `case_transfers` with `to_account` = this account and, for a freeze, `stolen` above 0 |
+| `ACCOUNT_CHECK` | `evidence`, kind `ACCOUNT`, `evidence_id` = the account id. Only after a lookup in this run |
+| `STATEMENT` | `evidence`, kind `STATEMENT` |
+| `APPROVAL` | `evidence`, kind `APPROVAL`, `info` = the account id |
+| `POLICE_REPORT` | `evidence`, kind `FILE`, `info` = `POLICE_REPORT` |
+
+- An empty list means that there is no allowed way, or that the rules could not be read. Then don't freeze, and record it as unsure.
+- The model reads the rules once for each set of texts, when the worker starts. After a `RULE_CHANGE` the first call reads them again, which takes up to a minute. Don't hold a transaction open during these calls.
 
 ### Check a one-time code
 
